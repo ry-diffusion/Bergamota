@@ -58,3 +58,13 @@ It expects the phone on USB networking and the Sweet tools (`sweettouch`, `sweet
 - Weather, Maps and App Store were empty simply because Wi-Fi was not joined (no auto-join yet) and Location Services were off.
 - We found no mention of GPS support in the port's documentation.
 - The USB network link does not come back after unplugging the cable; a reboot is needed.
+
+## Update: why apps and the whole UI keep "crashing"
+
+A live log captured while the user was using the phone showed two separate problems:
+
+1. **backboardd aborts after GPU allocations start failing.** The Chlorophyll driver logs `texture refused: Turnip ... would not allocate`
+   (even for 8 KB), the kernel returns `0xe00002be` for `SURFACE_BO`, a render pipeline fails to compile (`VkResult -2`), then `SIGABRT`.
+   On screen: broken graphics, a spinner, then the lock screen. The system writes no crash report for it (`EXC_CORPSE_NOTIFY` fails).
+2. **The HFS+ root is damaged.** `hfs_mark_inconsistent: Runtime corruption detected on iOSRoot` plus a flood of `SWEET HFSINC` messages,
+   most likely after repeated hard freezes. It cannot be checked while mounted read-write, so it has to be done from recovery.
