@@ -15,6 +15,10 @@ jobs:
       - run: |
           git submodule update --init gpu/metal
           for p in gpu/metal-patches/*.patch; do git -C gpu/metal apply "$GITHUB_WORKSPACE/$p"; done
+          sed -i '' 's/ ios-desc-log ios-blit-log//' gpu/metal/turnip/build-turnip.sh
+          sed -i '' 's/if (addr >= CHL_VA_LO && addr < CHL_VA_HI)/if (1)/' gpu/metal/air/chl_vk.c
+          sed -i '' 's/OBJC="-O1 -g /OBJC="-O3 -DNDEBUG /' gpu/metal/turnip/build-metal.sh
+          grep -q 'if (1)' gpu/metal/air/chl_vk.c && grep -q 'O3 -DNDEBUG' gpu/metal/turnip/build-metal.sh
       - name: Deps
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1
