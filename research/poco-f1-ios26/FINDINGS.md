@@ -48,3 +48,13 @@ The locally built driver ran (16 to 17 app launches without a GPU hang without t
 
 `bench.sh`: fresh Settings, ten scroll swipes, frame timing from the driver log, screenshots to prove the content moved.
 It expects the phone on USB networking and the Sweet tools (`sweettouch`, `sweetopen`, `sweetshot`).
+
+## Update 2026-12-16 (late)
+
+- With the memory vote **off**, ten system apps opened one after another with no crash report and no GPU hang (one pass).
+  With the vote on, the user saw apps crash while browsing, so treat the vote as unsafe until a lower level is tested.
+- Several "crash" reports for Settings and Maps are watchdog stackshots ("failed to terminate gracefully after 5.0s"),
+  not crashes. Real aborts seen: speech synthesis (`KonaSynthesizer`) and `MessagesBlastDoorService`.
+- Weather, Maps and App Store were empty simply because Wi-Fi was not joined (no auto-join yet) and Location Services were off.
+- We found no mention of GPS support in the port's documentation.
+- The USB network link does not come back after unplugging the cable; a reboot is needed.
