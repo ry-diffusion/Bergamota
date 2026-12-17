@@ -1,0 +1,58 @@
+--- a/bsd/dev/sweet_fb.c
++++ b/bsd/dev/sweet_fb.c
+@@ -121,6 +121,24 @@
+ SYSCTL_PROC(_kern, OID_AUTO, sweet_fb_gate_submitted, CTLTYPE_QUAD | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+     &sweet_fb_gate_submitted, 0, sysctl_sweet_fb_gate, "Q", "of those, submitted to the GPU (1022)");
+ 
++/* 1038: kern.sweet_backlight: write the WLED brightness (1..4095), applied by the framebuffer vsync timer (SweetFramebuffer.cpp) */
++extern int sweet_fb_backlight_request(int level);
++static int sweet_backlight_value;
++static int sweet_backlight_sysctl SYSCTL_HANDLER_ARGS
++{
++	int v = sweet_backlight_value, err = sysctl_handle_int(oidp, &v, 0, req);
++	if (err || !req->newptr) {
++		return err;
++	}
++	err = sweet_fb_backlight_request(v);
++	if (err == 0) {
++		sweet_backlight_value = v;
++	}
++	return err;
++}
++SYSCTL_PROC(_kern, OID_AUTO, sweet_backlight, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
++    0, 0, sweet_backlight_sysctl, "I", "Poco F1 backlight, raw WLED 1..4095 (1038)");
++
+ static unsigned int sweet_fb_shot_scale = 3;
+ SYSCTL_UINT(_kern, OID_AUTO, sweet_fb_shot_scale, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_fb_shot_scale, 0,
+     "Poco F1 screenshot downscale (kern.sweet_fb_shot), 2..8");
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -129,6 +129,12 @@
+ }
+ class AppleCLCD;
+ static AppleCLCD *sweet_fb_shot_fb;             /* the framebuffer kern.sweet_fb_shot reads (patch 0224) */
++/* 1038: kern.sweet_backlight (bsd/dev/sweet_fb.c): iOS sets the brightness slider through nothing the kernel sees,
++ * so a userland daemon (sweetbright) writes the level (1..4095, the WLED raw value) there. It is only recorded here; the
++ * vsync timer, the one caller of the SPMI backlight code, applies it. */
++static volatile int sweet_fb_bl_req = -1;
++extern "C" int sweet_fb_backlight_request(int level);
++extern "C" int sweet_fb_backlight_request(int level) { if (level < 1 || level > 0xfff) return 22; __atomic_store_n(&sweet_fb_bl_req, level, __ATOMIC_RELEASE); return 0; }
+ extern "C" unsigned char iso_font[256 * 16];    /* osfmk/console/iso_font.c: the 8x16 console font */
+ extern "C" void sweet_gpu_hud_state(unsigned *mhz, unsigned *level, unsigned *busy_pct, int *gov, int *state); /* bsd/dev/sweet_a630.c */
+ extern "C" void sweet_cpufreq_hud_mhz(unsigned *a55_mhz, unsigned *a75_mhz);    /* bsd/dev/sweet_cpufreq.c */
+@@ -1080,6 +1086,15 @@
+ 		fb->present(rec);
+ 		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
+ 	}
++	{       /* 1038: a brightness level from kern.sweet_backlight */
++		int req = __atomic_exchange_n(&sweet_fb_bl_req, -1, __ATOMIC_ACQ_REL);
++		if (req > 0 && fb->fBlOK) {
++			fb->fBlRaw[0] = fb->fBlRaw[1] = (uint16_t)req;
++			if (fb->fBlPos == SWEET_FB_BL_STEPS) {
++				(void)fb->blSet(true);
++			}
++		}
++	}
+ 	if (fb->fZc) {
+ 		fb->zcPoll();
+ 	}
