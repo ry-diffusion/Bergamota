@@ -68,3 +68,16 @@ A live log captured while the user was using the phone showed two separate probl
    On screen: broken graphics, a spinner, then the lock screen. The system writes no crash report for it (`EXC_CORPSE_NOTIFY` fails).
 2. **The HFS+ root is damaged.** `hfs_mark_inconsistent: Runtime corruption detected on iOSRoot` plus a flood of `SWEET HFSINC` messages,
    most likely after repeated hard freezes. It cannot be checked while mounted read-write, so it has to be done from recovery.
+
+## Update: repairing the HFS+ root from a PC does not work (yet)
+
+- The root volume is HFSX placed directly on `userdata` (24 GiB, starts at offset 0 of the partition).
+  It can be imaged from TWRP (`adb exec-out dd`) and checked/repaired on a PC with `fsck.hfsplus -f -y`
+  (found: 5 bad directory counts, 2 bad free-block counts, 18 overlapped extents, all under /private/var).
+- Writing the repaired blocks back (12 of 6144 4 MiB chunks changed) made the next boot panic early:
+  `init_featureflags exited -- exit reason namespace 2 (dyld) subcode 0x4`. Putting the original volume-header flags and
+  last-mounted-version back did not help. Restoring the original 12 chunks boots normally again.
+  So Linux fsck changes something else that launchd's first process needs; not yet isolated.
+- The backboardd abort is preceded by Turnip refusing small allocations and `SURFACE_BO -> 0xe00002be`.
+  The GPU address space is a fixed 2 GiB with a fixed page-table pool (patch 0237), so exhaustion or a leak of
+  GPU buffers in a long-running backboardd is the main suspect. Next: expose iova usage and leaked-BO counts.
