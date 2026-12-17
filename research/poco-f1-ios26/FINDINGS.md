@@ -92,3 +92,11 @@ A live log captured while the user was using the phone showed two separate probl
 - `PerfPowerServices` (powerlog) ran at ~99% of one core and flooded the kernel log with filesystem-inconsistency messages;
   it is disabled through `disabled.plist`. The Jesvi-iOS project (Exynos 990) hit the same family of problem (`aggregated`).
 - The iOS 26 boot image is now flashed to the boot partition, so a normal power-on starts iOS 26.
+
+## Update: the random full-phone freezes
+
+The kernel log's last line before the phone goes silent is `SWEET GPU: SMMU CB1 FAULT: FSR 0x402 FAR 0x0ba8c4b80`.
+Replaying the GEM log (new/close/iova events) shows that address was never inside any buffer (highest address ever mapped was
+0x974e3000), so it is not a use-after-free but a wild GPU access (bad descriptor or an out-of-range shader read/write). The
+context bank terminates the access, but the command processor does not recover and the whole phone stops answering.
+Candidate fix: map every unused page of the 2 GiB GPU window to one scratch page, so wild accesses are harmless.
