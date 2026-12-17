@@ -111,3 +111,19 @@ Candidate fix: map every unused page of the 2 GiB GPU window to one scratch page
 - Respawn loops (lskdd every ~1.7 s, fairplayd.H2, wifip2pd, seputil) kept launchd busy; disabled via disabled.plist.
 - Still open: launchd keeps one A55 core at ~90 %, audiomxd/speech AUSP crash loop, Settings > Date & Time and Location
   Services never open (Preferences idle, no crash), FPS jitter with the GPU fixed at 257 MHz.
+
+## Update: dark lock screen after a UI crash, restart without a button
+
+- An app crash (SIGSEGV of Photos) returns to the home screen; no lock, no dark screen. The user-visible "spinner, lock, dark
+  screen that only the power button wakes" happens when **SpringBoard or backboardd** dies: the new instance leaves the kernel
+  framebuffer in the display-off state (IOMobileFramebuffer selector 12 RequestPowerChange(0)), and touch does not wake it.
+- Fix without a kernel change: `phone-tools/sweetwake.sh` (launchd job + started from the first-boot script) polls the pids of
+  backboardd and SpringBoard; on a change it waits for SpringBoard, presses Home, swipes up, presses Home. Verified by killing
+  each of them (`kill -9` backboardd, `kill -SEGV` SpringBoard): the display is back on the home screen within ~35 s.
+- Five backboardd kills in a row, 55 s apart: no GPU allocation refusals and no leaked GPU memory. The old "icons missing,
+  texture refused" state only appeared after hours of use (handle table, not per-crash).
+- `bgl-launch` has a crash-loop guard (third backboardd start within 120 s runs plain, CPU rendering). That is expected after
+  repeated kills; the GPU comes back on the next start more than two minutes after the previous one.
+- `sweetreboot normal|fastboot|recovery` reboots the phone without buttons.
+- launchd (PID 1) spends its CPU in libsystem_info / libsystem_malloc / libsystem_c, so a lookup loop (getpwnam-like). The shared
+  cache has no .symbols file, so `ipsw dyld a2s` fails; `phone-tools/dscmap.py` maps addresses to dylibs from the cache header.
