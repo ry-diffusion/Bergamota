@@ -160,3 +160,9 @@ Candidate fix: map every unused page of the 2 GiB GPU window to one scratch page
   Disabling modelcatalogd, icloudmailagent, siriinferenced, siriknowledged, siriactionsd, duetexpertd removed all of them
   except launchd (93 %, self-driven) and audiomxd (22 %, its AUSP speech helpers die at start with an uncaught exception).
 - HFS: ~1000 `hfs_mark_inconsistent` messages per 90 s from two daemons (pids of contextstored/coreduetd).
+
+## 2026-12-17: launchd 93 % CPU fixed, FPS analysis, GitHub survey
+
+- **launchd PID 1 at ~93 % CPU was audiomxd's `BTAudioHALPlugin.driver`** (reconnect loop to the disabled bluetoothd; each request makes launchd run a getgrouplist lookup over flat /etc/group). Parking the plugin (`mv /System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver /var/root/disabled-bin/`) and restarting audiomxd: launchd 93 % -> 3 %. Same cause as the 2026-10-26 note in NOTES.md; the plugin had been restored by the re-flashed rootfs.
+- Settings scroll still 13-19 fps (HUD, fixed 257 MHz GPU, CPU at max). backboardd 89 % of one core, of which the `com.apple.coreanimation.display` thread 78 of 104 samples: ~46 % in kernel calls through libdrm (`sweet_call` +0x44cc, `sweet_drm_mmap` area +0x60e4), the rest in libchlorophyll encode. renice -20 on backboardd/SpringBoard and +20 on audiomxd made no measurable difference.
+- GitHub survey: gkstmdwn8-afk/beryllium-metal-build (same phone, iPadOS 17.7; Turnip patch: first primary command-buffer BO 256 KiB instead of 16 KiB, because every new BO is a 10-300 ms kernel allocation), UniXNU org (AdrenoMetal/NativeMetal/ArmSmmu4K: render workers at user-interactive QoS, native 4K SMMU kit), Chlorophyll/Crimson, pixel3-ios forks (GL based).
