@@ -148,3 +148,15 @@ Candidate fix: map every unused page of the 2 GiB GPU window to one scratch page
   /etc/master.passwd, 3.8 KB). One lookup is cheap (56-line files), so there must be thousands per second: some event makes
   launchd walk its jobs/users repeatedly. launchd (/sbin/launchd, 602 KB) is stripped; offsets 0x1cda8 (helper), 0x1cd58 (caller).
 - Next: find the sender of the triggering Mach messages (kernel-side message counters per pid) or instrument that helper.
+
+## Update: GPU governor is not stable yet; heavy daemons
+
+- `sweetgpufreq=gov sweetgpumax=6` (boot image built from step20 with those args): the governor works (257 -> 414 MHz at 44 % busy)
+  but a 20 min app crawl gave 21 SMMU faults, 2 hangs / 2 recoveries and a backboardd SIGSEGV. The fault address was
+  FAR 0x173e10580, above the 4 GiB mark, with garbage texture descriptors (SP_FS_TEX_CONST etc.): a bad descriptor or a
+  buffer used after release that only shows with the faster GPU. The fixed 257 MHz image had none in ~100 min of crawling,
+  so the phone is back on the fixed level. sweetwake brought the UI back after every crash.
+- CPU hogs measured per process (10 s): launchd 98 %, dasd 87 %, audiomxd 68 %, modelcatalogd 49 %, icloudmailagent 46 %.
+  Disabling modelcatalogd, icloudmailagent, siriinferenced, siriknowledged, siriactionsd, duetexpertd removed all of them
+  except launchd (93 %, self-driven) and audiomxd (22 %, its AUSP speech helpers die at start with an uncaught exception).
+- HFS: ~1000 `hfs_mark_inconsistent` messages per 90 s from two daemons (pids of contextstored/coreduetd).
