@@ -5,11 +5,11 @@ A wild GPU access (SWEET GPU: SMMU CB1 FAULT, FAR inside the window but inside n
 wedged the CP and froze the whole phone. Prefill all L3 entries with one scratch page and
 restore it on unmap, so such accesses are harmless.
 ---
-diff --git a/bsd/dev/bergamota_a630.c b/bsd/dev/bergamota_a630.c
+diff --git a/bsd/dev/sweet_a630.c b/bsd/dev/sweet_a630.c
 index 59d10f3..7197293 100644
---- a/bsd/dev/bergamota_a630.c
-+++ b/bsd/dev/bergamota_a630.c
-@@ -2588,6 +2588,15 @@ bool bergamota_gpu_recover(const char *why);
+--- a/bsd/dev/sweet_a630.c
++++ b/bsd/dev/sweet_a630.c
+@@ -2588,6 +2588,15 @@ bool sweet_gpu_recover(const char *why);
  static vm_offset_t ptp;
  static uint64_t ptp_pa;
  static unsigned ptp_used;
@@ -26,8 +26,8 @@ index 59d10f3..7197293 100644
  	uint64_t start, size;
  } gvm_free[GVM_MAXFREE];
 @@ -2596,6 +2605,47 @@ static unsigned gvm_nfree;
- extern void BergamotaAdrenoPublish(void);   /* iokit/Kernel/arm/BergamotaAdreno.cpp */
- void bergamota_gpu_report(const char *why);
+ extern void SweetAdrenoPublish(void);   /* iokit/Kernel/arm/SweetAdreno.cpp */
+ void sweet_gpu_report(const char *why);
  
 +/* gvm_table_page()/gvm_table_va() are defined below; declared here for gvm_prefill. */
 +static uint64_t gvm_table_page(void);
@@ -78,12 +78,12 @@ index 59d10f3..7197293 100644
  	gvm_free[0].size = GVM_END - GVM_BASE;
  	gvm_nfree = 1;
 +	if (!gvm_prefill()) {
-+		printf("BERGAMOTA GPU: scratch-page fill of the client window failed; wild GPU accesses will fault\n");
++		printf("SWEET GPU: scratch-page fill of the client window failed; wild GPU accesses will fault\n");
 +	}
  	return true;
  }
  
-@@ -2831,8 +2884,8 @@ bergamota_gpu_vm_unmap(uint64_t iova, uint64_t size)
+@@ -2831,8 +2884,8 @@ sweet_gpu_vm_unmap(uint64_t iova, uint64_t size)
  {
  	for (uint64_t d = 0; d < size; d += 0x1000) {
  		volatile uint64_t *slot = gvm_slot(iova + d, false);
