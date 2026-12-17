@@ -182,3 +182,9 @@ Built on an Intel Mac (macOS 12.7, Command Line Tools + theos iPhoneOS16.5 SDK, 
 Reading: the render thread mostly waits for the GPU (about one frame per fence wait) at the fixed 257 MHz level; GEM_NEW is not the bottleneck (1 ms), so the kernel allocation theory from beryllium-metal-build does not apply here. Next: a higher fixed GPU level. `sweetgpufreq=3` in the cmdline (also moved to the front) still reports level 1 / 257 MHz, so the fixed-level parse is not taking effect on the `scr` kernel (gov works).
 
 Pitfall: killing backboardd soon after a start leaves `bgmtl-bb.state alive=0` and the launcher then runs plain (CPU renderer, glass/icons broken) until reboot.
+
+## 2026-12-17 evening
+- GPU fixed level 4 (520 MHz) gives no FPS gain (12-18 fps scroll): bottleneck is synchronous GEM_CLOSE/WAIT_FENCE in the display thread; TAOcroatia's BO cache alone did not help either.
+- `sweetgpufreq=N` is parsed correctly but the GMU boots at level 1 and only the pm thread raises it; patching the governor flag reads (two ldrb of the `gov` byte -> mov #1) makes boost work without `gov` boot arg.
+- sweet-compat kernel (1031/1033/1035/1131/1132) boots, but the USB gadget does not enumerate (Device Descriptor Request Failed); 1034/1037 removed for the next build.
+- Brightness: iOS sends nothing the kernel sees; BKSDisplayBrightnessGetCurrent works from a root daemon, kernel patch 1038 adds kern.sweet_backlight (WLED raw 1..4095).
