@@ -81,3 +81,14 @@ A live log captured while the user was using the phone showed two separate probl
 - The backboardd abort is preceded by Turnip refusing small allocations and `SURFACE_BO -> 0xe00002be`.
   The GPU address space is a fixed 2 GiB with a fixed page-table pool (patch 0237), so exhaustion or a leak of
   GPU buffers in a long-running backboardd is the main suspect. Next: expose iova usage and leaked-BO counts.
+
+## Update: GPU buffer-handle limit and a runaway daemon
+
+- The kernel's Adreno user client keeps a fixed table of **4096 GEM handles per client** (96 bytes each). backboardd reached
+  exactly 4096 live buffers (only ~206 MB) and then Turnip started refusing allocations and aborted.
+- Binary patch of a kernel copy (27 sites: table alloc/free size, the 10 handle bounds checks, 2 slot-search loops + masks,
+  the close loop) raises it to 16384. The patched kernel boots; backboardd then held 4746 buffers without hitting the cap.
+  (Proper fix: `GEM_MAX 16384` in the driver source.) A rarer crash (SIGSEGV, NULL) still shows up after ~20 min of app churn.
+- `PerfPowerServices` (powerlog) ran at ~99% of one core and flooded the kernel log with filesystem-inconsistency messages;
+  it is disabled through `disabled.plist`. The Jesvi-iOS project (Exynos 990) hit the same family of problem (`aggregated`).
+- The iOS 26 boot image is now flashed to the boot partition, so a normal power-on starts iOS 26.
