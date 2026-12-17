@@ -166,3 +166,19 @@ Candidate fix: map every unused page of the 2 GiB GPU window to one scratch page
 - **launchd PID 1 at ~93 % CPU was audiomxd's `BTAudioHALPlugin.driver`** (reconnect loop to the disabled bluetoothd; each request makes launchd run a getgrouplist lookup over flat /etc/group). Parking the plugin (`mv /System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver /var/root/disabled-bin/`) and restarting audiomxd: launchd 93 % -> 3 %. Same cause as the 2026-10-26 note in NOTES.md; the plugin had been restored by the re-flashed rootfs.
 - Settings scroll still 13-19 fps (HUD, fixed 257 MHz GPU, CPU at max). backboardd 89 % of one core, of which the `com.apple.coreanimation.display` thread 78 of 104 samples: ~46 % in kernel calls through libdrm (`sweet_call` +0x44cc, `sweet_drm_mmap` area +0x60e4), the rest in libchlorophyll encode. renice -20 on backboardd/SpringBoard and +20 on audiomxd made no measurable difference.
 - GitHub survey: gkstmdwn8-afk/beryllium-metal-build (same phone, iPadOS 17.7; Turnip patch: first primary command-buffer BO 256 KiB instead of 16 KiB, because every new BO is a 10-300 ms kernel allocation), UniXNU org (AdrenoMetal/NativeMetal/ArmSmmu4K: render workers at user-interactive QoS, native 4K SMMU kit), Chlorophyll/Crimson, pixel3-ios forks (GL based).
+
+## 2026-12-17 (2): kernel GPU call timing during a Settings scroll (backboardd, ~3 min UI exercise)
+
+Built on an Intel Mac (macOS 12.7, Command Line Tools + theos iPhoneOS16.5 SDK, `clang -arch arm64e -target arm64e-apple-ios16.0`, then `renegade strip --sign`): `sweet_drm.c` with a slow-call log (calls >= 0.3 ms appended to `/private/var/tmp/drm-slow.log` if the file exists). The libdrm that backboardd really loads is `/usr/local/lib/bgmtl/libdrm.2.dylib`, not the crimson one.
+
+| selector | calls | avg | total |
+|---|---|---|---|
+| 0x47 WAIT_FENCE | 3044 | 13.7 ms | 41.7 s |
+| 0x46 GEM_SUBMIT | 4360 | 0.96 ms | 4.2 s |
+| 0x09 GEM_CLOSE | 219 | 13.4 ms | 2.9 s |
+| 0x42 GEM_NEW | 1841 | 1.1 ms | 2.1 s |
+| 0x70 INFO | 17 | 92 ms | 1.6 s |
+
+Reading: the render thread mostly waits for the GPU (about one frame per fence wait) at the fixed 257 MHz level; GEM_NEW is not the bottleneck (1 ms), so the kernel allocation theory from beryllium-metal-build does not apply here. Next: a higher fixed GPU level. `sweetgpufreq=3` in the cmdline (also moved to the front) still reports level 1 / 257 MHz, so the fixed-level parse is not taking effect on the `scr` kernel (gov works).
+
+Pitfall: killing backboardd soon after a start leaves `bgmtl-bb.state alive=0` and the launcher then runs plain (CPU renderer, glass/icons broken) until reboot.
