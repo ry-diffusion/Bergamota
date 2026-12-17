@@ -127,3 +127,15 @@ Candidate fix: map every unused page of the 2 GiB GPU window to one scratch page
 - `sweetreboot normal|fastboot|recovery` reboots the phone without buttons.
 - launchd (PID 1) spends its CPU in libsystem_info / libsystem_malloc / libsystem_c, so a lookup loop (getpwnam-like). The shared
   cache has no .symbols file, so `ipsw dyld a2s` fails; `phone-tools/dscmap.py` maps addresses to dylibs from the cache header.
+
+## Update: Date & Time and Location Services hang = CommCenter without a baseband (fixed)
+
+- Settings' main thread blocked in a synchronous NSXPC call made by CoreLocation; locationd was alive but its service threads
+  sat in libARI / libICEClient (the baseband interface) waiting for a baseband that this phone does not have. Result:
+  Settings > General > Date & Time and Privacy > Location Services never opened, every other row of Settings went dead.
+- Fix: disable `com.apple.CommCenter` and `com.apple.CommCenterMobileHelper` in disabled.plist (like the other daemons), reboot.
+  Afterwards Date & Time opens (auto time zone Bratislava), Location Services opens with the toggle on, and the Weather
+  widget shows the normal location permission prompt. Nothing else visible broke.
+- How the stack was found: the installed `sweetsample` only counted RUNNING threads. A 4-byte patch (the `b.ne` after the
+  `thread_info(THREAD_BASIC_INFO)` run_state compare, file offset 0x4544, to NOP) plus `ldid -S` makes it sample waiting
+  threads too (that is the `SWEETSAMPLE_ALL=1` mode of the current source). Frames map to dylibs with `phone-tools/dscmap.py`.
