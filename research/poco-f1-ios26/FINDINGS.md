@@ -139,3 +139,12 @@ Candidate fix: map every unused page of the 2 GiB GPU window to one scratch page
 - How the stack was found: the installed `sweetsample` only counted RUNNING threads. A 4-byte patch (the `b.ne` after the
   `thread_info(THREAD_BASIC_INFO)` run_state compare, file offset 0x4544, to NOP) plus `ldid -S` makes it sample waiting
   threads too (that is the `SWEETSAMPLE_ALL=1` mode of the current source). Frames map to dylibs with `phone-tools/dscmap.py`.
+
+## Update: launchd (PID 1) at ~90% of a core, narrowed down but not fixed
+
+- Not caused by: the wake poller (killed it: unchanged), prngseedd/seputil (disabled, unchanged), CommCenter (disabled, unchanged).
+- The hot main-thread path is `launchd main loop -> (message handler) -> a helper that fills a struct via a libsystem_info
+  lookup (getpw*/getgr*-style, 5 args, buffer 0x1048, size 0x1088)`; below it libsystem_info/malloc/kernel (file reads of
+  /etc/master.passwd, 3.8 KB). One lookup is cheap (56-line files), so there must be thousands per second: some event makes
+  launchd walk its jobs/users repeatedly. launchd (/sbin/launchd, 602 KB) is stripped; offsets 0x1cda8 (helper), 0x1cd58 (caller).
+- Next: find the sender of the triggering Mach messages (kernel-side message counters per pid) or instrument that helper.
