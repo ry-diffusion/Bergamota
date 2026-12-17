@@ -100,3 +100,14 @@ Replaying the GEM log (new/close/iova events) shows that address was never insid
 0x974e3000), so it is not a use-after-free but a wild GPU access (bad descriptor or an out-of-range shader read/write). The
 context bank terminates the access, but the command processor does not recover and the whole phone stops answering.
 Candidate fix: map every unused page of the 2 GiB GPU window to one scratch page, so wild accesses are harmless.
+
+## Update 2: scratch-page graft, crawl results, open problems
+
+- The freeze fix (back every unused page of the 2 GiB GPU window with one scratch page) was applied as a binary graft
+  (`gpu_scratch_hook.c`, `gpu_scratch_graft.py`; code cave in the TEXT_EXEC padding, hook on the dma_alloc(0x404000) call and
+  on the unmap store). A 35-app random-tap crawl (~70 min) ran with zero SMMU faults and zero freezes.
+- GitHub-hosted macOS runners queue for 15+ minutes and then cancel the job, so the kernel was patched locally instead.
+- bluetoothd crashes on start (no controller) and makes Settings > Bluetooth freeze; disabling the job fixes the page.
+- Respawn loops (lskdd every ~1.7 s, fairplayd.H2, wifip2pd, seputil) kept launchd busy; disabled via disabled.plist.
+- Still open: launchd keeps one A55 core at ~90 %, audiomxd/speech AUSP crash loop, Settings > Date & Time and Location
+  Services never open (Preferences idle, no crash), FPS jitter with the GPU fixed at 257 MHz.
