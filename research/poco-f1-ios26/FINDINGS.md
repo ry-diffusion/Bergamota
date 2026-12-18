@@ -230,3 +230,12 @@ Update: with `glass_background` in `bgmtl.skip`, icons rendered by `iconservices
 - Tracing (`/private/var/tmp/bgmtl.trace` -> `bgmtl-trace-<pid>.txt`) showed the boxes are drawn by the `glass_background_*` pipelines.
 - Workaround: `echo glass_background > /private/var/tmp/bgmtl.skip` (mode 666) and reboot. Boxes gone; home screen, Control Center, Settings and lock screen render.
 - Cost: glass panels lose their frosted fill, outlines stay. Proper shader fix still open.
+
+## 2026-12-18: same scripted scenario on both compositors
+| | Chlorophyll | Crimson |
+|---|---|---|
+| fps while animating (avg / min) | 38.4 / 16.2 | no frames |
+| DeviceLost log lines | 0 | 82521 |
+| new crash reports | none | none |
+
+Chlorophyll is the one to use until the Crimson DeviceLost is fixed.
