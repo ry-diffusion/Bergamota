@@ -202,3 +202,9 @@ Pitfall: killing backboardd soon after a start leaves `bgmtl-bb.state alive=0` a
 - The grey blobs behind the home screen are `glass_background` draws: `echo glass_background > /private/var/tmp/bgmtl.skip` removes them (survives reboot; dock loses its backdrop). Reproduce: open and close Spotlight.
 - `bgmtl.present-early` gave no gain (23 vs 25 fps median while scrolling).
 - Driver timing per second while scrolling: encode ~80 ms, submit ~20 ms, GPU wait ~130 ms, "between" (outside the driver) ~760 ms. The GPU driver is not the main bottleneck.
+
+## 12-18: one CPU core busy all the time: `serial=3`
+
+With the boot argument `serial=3` (serial input enabled) the kernel thread `serial_keyboard_poll` spins in `uart_getc` and keeps one core at 100 %, also when the phone is idle. `serial=1` (output only) removes it: idle load went from one core at 100 % to 0-6 % on all cores. Scrolling speed did not change noticeably.
+
+`sweetcores=0xf0 sweetcores_cpu0=0` (user threads on the A75s only) gave no frame-rate gain.
