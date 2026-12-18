@@ -223,3 +223,5 @@ Update: with `glass_background` in `bgmtl.skip`, icons rendered by `iconservices
 - Regression: Control Center shows only +, power and battery; no modules. Chlorophyll renders it fully.
 - Not fixed by: FD_MESA_DEBUG=sysmem, CA_DISABLE_DIRTY_REGIONS=1, synchronous commits (tested together).
 - The compositor log shows no errors or failed pipelines.
+- Root cause of the empty Control Center: under Crimson the Vulkan device is reported lost shortly after start, so every later command buffer and texture is refused. The kernel counts no GPU hang (submitted == completed), so the failure looks like a userspace submit error. Turnip safe flags (sysmem,nolrz,noubwc,flushall,syncdraw) do not help.
+- Debugging tip: if crimson.log is root-owned 0644, backboardd (user mobile) cannot write to it and Crimson looks silent. chmod 666 it.
