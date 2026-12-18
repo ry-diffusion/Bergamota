@@ -243,3 +243,9 @@ Chlorophyll is the one to use until the Crimson DeviceLost is fixed.
 ## 2026-12-18: better glass workaround
 - The boxes come from `variable_blur_vert_lph+glass_background_no_bleed_lph` only. `echo 'variable_blur_vert_lph+glass_background' > /private/var/tmp/bgmtl.skip` removes them and the dock keeps its frosted fill.
 - Skipping only the `sdf_filter_vert_lph` variant does not remove the boxes.
+
+## 2026-12-19: grey rounded boxes on the home screen (SDM845 / a630)
+- Drawn by `variable_blur_vert_lph+glass_background_no_bleed_lph`: one quad with scissor 0,992,828,800 (and 0,1062,828,730) on an 828x1792 screen.
+- It is the dock/search glass losing its shape. The vertex data carries the search pill origin, so the suspect is the SDF texture coordinate (texcoord1).
+- Ruled out: sampler address mode (repeat forced to clamp, no change); the 832x256 SDF texture itself is a correct rounded rect.
+- Workaround (live, no restart): put `variable_blur_vert_lph+glass_background` in /private/var/tmp/bgmtl.skip.
