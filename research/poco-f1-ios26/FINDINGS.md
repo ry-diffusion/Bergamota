@@ -215,3 +215,5 @@ With the boot argument `serial=3` (serial input enabled) the kernel thread `seri
 - Its log lines only appear if `bgmtl.log` is writable by `_iconservices` (`chmod 666`).
 - Striped icons come from the direct GPU buffer-to-texture copy (`chl_texture_replace_buffer`). Forcing that function to fail (so `bgmtl.m` takes the CPU staging path) fixes Safari, Reminders and Wallet; one thin stripe remains on Notes. Scrolling speed did not change measurably (median 27.9 fps vs. 25-30 before).
 - A proper switch in `zz-bgmtl-commit-split.patch` would be better than the binary patch.
+
+Update: with `glass_background` in `bgmtl.skip`, icons rendered by `iconservicesagent` get opaque layer boxes (Find My, Files). Giving the agent its own copy of the inject dylib that reads a different skip file (same-length string patch `bgmtl.skip` -> `bgmtl.skiq`) makes all icons render correctly while the compositor still skips the glass draws (no grey blobs).
