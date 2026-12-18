@@ -239,3 +239,7 @@ Update: with `glass_background` in `bgmtl.skip`, icons rendered by `iconservices
 | new crash reports | none | none |
 
 Chlorophyll is the one to use until the Crimson DeviceLost is fixed.
+
+## 2026-12-18: better glass workaround
+- The boxes come from `variable_blur_vert_lph+glass_background_no_bleed_lph` only. `echo 'variable_blur_vert_lph+glass_background' > /private/var/tmp/bgmtl.skip` removes them and the dock keeps its frosted fill.
+- Skipping only the `sdf_filter_vert_lph` variant does not remove the boxes.
