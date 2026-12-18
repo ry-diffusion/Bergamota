@@ -188,3 +188,11 @@ Pitfall: killing backboardd soon after a start leaves `bgmtl-bb.state alive=0` a
 - `sweetgpufreq=N` is parsed correctly but the GMU boots at level 1 and only the pm thread raises it; patching the governor flag reads (two ldrb of the `gov` byte -> mov #1) makes boost work without `gov` boot arg.
 - sweet-compat kernel (1031/1033/1035/1131/1132) boots, but the USB gadget does not enumerate (Device Descriptor Request Failed); 1034/1037 removed for the next build.
 - Brightness: iOS sends nothing the kernel sees; BKSDisplayBrightnessGetCurrent works from a root daemon, kernel patch 1038 adds kern.sweet_backlight (WLED raw 1..4095).
+
+## 12-18 morning
+
+- Kernels with patches 1038 (`kern.sweet_backlight`) and 1039 (numeric `sweetgpufreq=N` was ignored: XNU stores it as an integer) boot with working USB.
+- Brightness works from Settings through a small daemon polling `BKSDisplayBrightnessGetCurrent()`; the Control Center slider does not change that value (open).
+- Scroll FPS: GPU 257 vs 710 MHz and `sweetddrmax=1` made no visible difference.
+- A newer userland GPU driver build (TAOcroatia develop, via CI) did: about 25 FPS display vs about 17 before (few samples, A/B in different appearance modes).
+- The driver backboardd loads is chosen in `/usr/local/lib/bergamota-gl/bb26.sh` (`/usr/local/lib/bgmtl` unless `chl2.on` exists).
