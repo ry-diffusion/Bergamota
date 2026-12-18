@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ry-diffusion/Crimson
-          ref: d0bbd48
+          ref: d0bbd489d8f71a83abbd5b3b8c62966854c80ff3
           path: crimson
       - name: Deps
         run: |
