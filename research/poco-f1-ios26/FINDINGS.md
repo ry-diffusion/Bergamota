@@ -196,3 +196,9 @@ Pitfall: killing backboardd soon after a start leaves `bgmtl-bb.state alive=0` a
 - Scroll FPS: GPU 257 vs 710 MHz and `sweetddrmax=1` made no visible difference.
 - A newer userland GPU driver build (TAOcroatia develop, via CI) did: about 25 FPS display vs about 17 before (few samples, A/B in different appearance modes).
 - The driver backboardd loads is chosen in `/usr/local/lib/bergamota-gl/bb26.sh` (`/usr/local/lib/bgmtl` unless `chl2.on` exists).
+
+## 12-18: glass artefacts and where frame time goes
+
+- The grey blobs behind the home screen are `glass_background` draws: `echo glass_background > /private/var/tmp/bgmtl.skip` removes them (survives reboot; dock loses its backdrop). Reproduce: open and close Spotlight.
+- `bgmtl.present-early` gave no gain (23 vs 25 fps median while scrolling).
+- Driver timing per second while scrolling: encode ~80 ms, submit ~20 ms, GPU wait ~130 ms, "between" (outside the driver) ~760 ms. The GPU driver is not the main bottleneck.
