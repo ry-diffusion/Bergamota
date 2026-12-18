@@ -225,3 +225,8 @@ Update: with `glass_background` in `bgmtl.skip`, icons rendered by `iconservices
 - The compositor log shows no errors or failed pipelines.
 - Root cause of the empty Control Center: under Crimson the Vulkan device is reported lost shortly after start, so every later command buffer and texture is refused. The kernel counts no GPU hang (submitted == completed), so the failure looks like a userspace submit error. Turnip safe flags (sysmem,nolrz,noubwc,flushall,syncdraw) do not help.
 - Debugging tip: if crimson.log is root-owned 0644, backboardd (user mobile) cannot write to it and Crimson looks silent. chmod 666 it.
+
+## 2026-12-18: grey glass boxes fixed (Chlorophyll compositor, iOS 26)
+- Tracing (`/private/var/tmp/bgmtl.trace` -> `bgmtl-trace-<pid>.txt`) showed the boxes are drawn by the `glass_background_*` pipelines.
+- Workaround: `echo glass_background > /private/var/tmp/bgmtl.skip` (mode 666) and reboot. Boxes gone; home screen, Control Center, Settings and lock screen render.
+- Cost: glass panels lose their frosted fill, outlines stay. Proper shader fix still open.
