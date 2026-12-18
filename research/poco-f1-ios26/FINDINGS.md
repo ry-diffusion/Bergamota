@@ -217,3 +217,9 @@ With the boot argument `serial=3` (serial input enabled) the kernel thread `seri
 - A proper switch in `zz-bgmtl-commit-split.patch` would be better than the binary patch.
 
 Update: with `glass_background` in `bgmtl.skip`, icons rendered by `iconservicesagent` get opaque layer boxes (Find My, Files). Giving the agent its own copy of the inject dylib that reads a different skip file (same-length string patch `bgmtl.skip` -> `bgmtl.skiq`) makes all icons render correctly while the compositor still skips the glass draws (no grey blobs).
+
+## 2026-12-18: Crimson compositor A/B (iOS 26, POCO F1)
+- Crimson as compositor removes the grey glass boxes; same ~21 fps as Chlorophyll; Settings renders well.
+- Regression: Control Center shows only +, power and battery; no modules. Chlorophyll renders it fully.
+- Not fixed by: FD_MESA_DEBUG=sysmem, CA_DISABLE_DIRTY_REGIONS=1, synchronous commits (tested together).
+- The compositor log shows no errors or failed pipelines.
