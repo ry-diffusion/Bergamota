@@ -208,3 +208,10 @@ Pitfall: killing backboardd soon after a start leaves `bgmtl-bb.state alive=0` a
 With the boot argument `serial=3` (serial input enabled) the kernel thread `serial_keyboard_poll` spins in `uart_getc` and keeps one core at 100 %, also when the phone is idle. `serial=1` (output only) removes it: idle load went from one core at 100 % to 0-6 % on all cores. Scrolling speed did not change noticeably.
 
 `sweetcores=0xf0 sweetcores_cpu0=0` (user threads on the A75s only) gave no frame-rate gain.
+
+## Icons: blank in Settings, striped on the home screen (2026-12-18)
+
+- Blank Settings icons: `iconservicesagent` had no GPU driver. Adding a weak `LC_LOAD_DYLIB` for `bgmtl-inject.dylib` and the `SweetAdrenoUserClient` IOKit user-client class to its entitlements, then re-signing with ldid, brings them back.
+- Its log lines only appear if `bgmtl.log` is writable by `_iconservices` (`chmod 666`).
+- Striped icons come from the direct GPU buffer-to-texture copy (`chl_texture_replace_buffer`). Forcing that function to fail (so `bgmtl.m` takes the CPU staging path) fixes Safari, Reminders and Wallet; one thin stripe remains on Notes. Scrolling speed did not change measurably (median 27.9 fps vs. 25-30 before).
+- A proper switch in `zz-bgmtl-commit-split.patch` would be better than the binary patch.
