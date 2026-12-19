@@ -253,3 +253,7 @@ Chlorophyll is the one to use until the Crimson DeviceLost is fixed.
 ## 2026-12-19: FIXED grey boxes and striped icons
 Root cause: `chl_vk.c` skips immutable (shader constexpr) sampler bindings in `flush_bindings`, but Turnip copies immutable samplers into a push descriptor set only when a write for that binding happens. The sampler stayed all-zero, which on a6xx means wrap REPEAT + nearest.
 Fix: `push-inline-sampler.patch` (same directory). Tested on device as a one-instruction binary patch of the skip; boxes and icon stripes gone (regenerate the IconServices cache afterwards).
+
+## 19.12 later: Metal in Maps; state of the sampler fix
+* The inline-sampler fix was briefly rolled back (Settings stopped taking taps) and is on again. Settings is also very slow without it, so the cause of that is still unknown.
+* Maps gets a Metal device with a copy of the injector (allowlist entry `com.apple.Maps`), an extra LC_LOAD_DYLIB in the app and the GPU IOKit/sandbox entitlements. It renders and the sheet has glass, but the main map area stays black below the status bar, although the sheet backdrop shows the map. `TU_DEBUG=sysmem` and skipping single compositor pipelines (`bgmtl.skip`) do not remove the black area. Open.
