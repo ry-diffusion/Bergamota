@@ -1,0 +1,96 @@
+From: salad-rice-tables <salad-rice-tables@users.noreply.github.com>
+Subject: [PATCH] beryllium gpu: back every unused page of the client VA window with a scratch page
+
+A wild GPU access (SWEET GPU: SMMU CB1 FAULT, FAR inside the window but inside no buffer)
+wedged the CP and froze the whole phone. Prefill all L3 entries with one scratch page and
+restore it on unmap, so such accesses are harmless.
+---
+diff --git a/bsd/dev/bergamota_a630.c b/bsd/dev/bergamota_a630.c
+index 59d10f3..7197293 100644
+--- a/bsd/dev/bergamota_a630.c
++++ b/bsd/dev/bergamota_a630.c
+@@ -2588,6 +2588,15 @@ bool bergamota_gpu_recover(const char *why);
+ static vm_offset_t ptp;
+ static uint64_t ptp_pa;
+ static unsigned ptp_used;
++/*
++ * 1036: every page of the client window that no buffer owns maps to ONE scratch page instead of being unmapped.
++ * A wild GPU access (a bad descriptor or an out-of-range shader read/write) used to be an SMMU translation fault:
++ * the CP wedged on it and the whole phone stopped answering (SWEET GPU: SMMU CB1 FAULT, FAR inside the window but
++ * inside no buffer). Now it reads zeros / writes garbage into the scratch page and the frame carries on.
++ */
++static vm_offset_t gvm_scratch;
++static uint64_t gvm_scratch_pa;
++static uint64_t gvm_scratch_pte;
+ static struct {
+ 	uint64_t start, size;
+ } gvm_free[GVM_MAXFREE];
+@@ -2596,6 +2605,47 @@ static unsigned gvm_nfree;
+ extern void BergamotaAdrenoPublish(void);   /* iokit/Kernel/arm/BergamotaAdreno.cpp */
+ void bergamota_gpu_report(const char *why);
+ 
++/* gvm_table_page()/gvm_table_va() are defined below; declared here for gvm_prefill. */
++static uint64_t gvm_table_page(void);
++static volatile uint64_t *gvm_table_va(uint64_t pa);
++static void gvm_tlb_flush(void);
++
++/* Build every L2/L3 table of the window and point all 524288 entries at the scratch page. False: nothing changed. */
++static bool
++gvm_prefill(void)
++{
++	unsigned first = (unsigned)(GVM_BASE >> 30), last = (unsigned)((GVM_END - 1) >> 30);
++
++	if (gvm_scratch_pte) {
++		return true;
++	}
++	if (!gvm_scratch && !dma_alloc(0x4000, &gvm_scratch, &gvm_scratch_pa)) {
++		gvm_scratch = 0;
++		return false;
++	}
++	if (ptp_used != 0 || (last - first + 1) * (1 + 512) > PTP_PAGES) {
++		return false;   /* tables already in use, or the pool cannot hold the whole window */
++	}
++	gvm_scratch_pte = gvm_scratch_pa | PTE_PAGE_NC;
++	for (unsigned i1 = first; i1 <= last; i1++) {
++		uint64_t l2pa = gvm_table_page();
++		volatile uint64_t *l2 = gvm_table_va(l2pa);
++		for (unsigned i2 = 0; i2 < 512; i2++) {
++			uint64_t l3pa = gvm_table_page();
++			volatile uint64_t *l3 = gvm_table_va(l3pa);
++			for (unsigned i3 = 0; i3 < 512; i3++) {
++				l3[i3] = gvm_scratch_pte;
++			}
++			l2[i2] = l3pa | PTE_TABLE;
++		}
++		__asm__ volatile ("dmb oshst" ::: "memory");
++		pte_wr(cp_memory, CP_L1 + 8 * i1, l2pa | PTE_TABLE);
++	}
++	__asm__ volatile ("dsb osh" ::: "memory");
++	gvm_tlb_flush();
++	return true;
++}
++
+ static bool
+ gvm_init(void)
+ {
+@@ -2609,6 +2659,9 @@ gvm_init(void)
+ 	gvm_free[0].start = GVM_BASE;
+ 	gvm_free[0].size = GVM_END - GVM_BASE;
+ 	gvm_nfree = 1;
++	if (!gvm_prefill()) {
++		printf("BERGAMOTA GPU: scratch-page fill of the client window failed; wild GPU accesses will fault\n");
++	}
+ 	return true;
+ }
+ 
+@@ -2831,8 +2884,8 @@ bergamota_gpu_vm_unmap(uint64_t iova, uint64_t size)
+ {
+ 	for (uint64_t d = 0; d < size; d += 0x1000) {
+ 		volatile uint64_t *slot = gvm_slot(iova + d, false);
+-		if (slot && *slot) {
+-			pte_wr((vm_offset_t)slot, 0, 0);
++		if (slot && *slot != gvm_scratch_pte) {
++			pte_wr((vm_offset_t)slot, 0, gvm_scratch_pte);   /* 0 when the prefill did not run */
+ 			a630_dev.bytes_mapped -= 0x1000;
+ 		}
+ 	}
