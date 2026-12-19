@@ -249,3 +249,7 @@ Chlorophyll is the one to use until the Crimson DeviceLost is fixed.
 - It is the dock/search glass losing its shape. The vertex data carries the search pill origin, so the suspect is the SDF texture coordinate (texcoord1).
 - Ruled out: sampler address mode (repeat forced to clamp, no change); the 832x256 SDF texture itself is a correct rounded rect.
 - Workaround (live, no restart): put `variable_blur_vert_lph+glass_background` in /private/var/tmp/bgmtl.skip.
+
+## 2026-12-19: FIXED grey boxes and striped icons
+Root cause: `chl_vk.c` skips immutable (shader constexpr) sampler bindings in `flush_bindings`, but Turnip copies immutable samplers into a push descriptor set only when a write for that binding happens. The sampler stayed all-zero, which on a6xx means wrap REPEAT + nearest.
+Fix: `push-inline-sampler.patch` (same directory). Tested on device as a one-instruction binary patch of the skip; boxes and icon stripes gone (regenerate the IconServices cache afterwards).
