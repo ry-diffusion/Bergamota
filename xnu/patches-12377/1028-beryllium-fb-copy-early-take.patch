@@ -1,10 +1,10 @@
 
-With 1027 applied (CI) the early take does not promote 1027's queued second slot; only relevant with kern.bergamota_fb_queue2=1 (default 0).
+With 1027 applied (CI) the early take does not promote 1027's queued second slot; only relevant with kern.sweet_fb_queue2=1 (default 0).
 
-diff --git a/iokit/Kernel/arm/BergamotaFramebuffer.cpp b/iokit/Kernel/arm/BergamotaFramebuffer.cpp
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
 index c7bde02..6c7d3ff 100644
---- a/iokit/Kernel/arm/BergamotaFramebuffer.cpp
-+++ b/iokit/Kernel/arm/BergamotaFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -266,6 +266,7 @@ class AppleCLCD : public IOMobileFramebuffer {
  
  	static void vsyncFired(OSObject *owner, IOTimerEventSource *sender);
@@ -20,29 +20,29 @@ index c7bde02..6c7d3ff 100644
 +	bool          latchPending(void);       /* 1028: a flip still waits for the MDP's vsync latch */
  	uint64_t      fPendGate;        /* 1022: backboardd's async commits made before the pending swap */
  	/*
- 	 * 1027 (kern.bergamota_fb_queue2): with async commits, a swap that arrives while another is pending waits in this second
+ 	 * 1027 (kern.sweet_fb_queue2): with async commits, a swap that arrives while another is pending waits in this second
 @@ -441,6 +443,14 @@ public:
  	 */
  	bool          fDirect, fEarly;
  	IOTimerEventSource *fSwapTimer;
 +	/*
-+	 * 1028 (boot-arg bergamotafb_copyearly=1, copy mode with page flipping): a swap is taken and copied into the back buffer as
++	 * 1028 (boot-arg sweetfb_copyearly=1, copy mode with page flipping): a swap is taken and copied into the back buffer as
 +	 * soon as its gates open (submitted, GPU done), not at the next vsync tick; the MDP still latches it at a vsync. Taking
 +	 * only at ticks made a frame done just after a tick wait a whole refresh, and CoreAnimation, whose next swap waits for
 +	 * the take (1023), missed its next display link: about a quarter of the frames took two vsyncs during swipes.
 +	 */
 +	bool          fCopyEarly;
 +	IOTimerEventSource *fCopyTimer;
- 	uint8_t       fEarlyRec[BERGAMOTA_FB_SWAP_REC_SIZE];
+ 	uint8_t       fEarlyRec[SWEET_FB_SWAP_REC_SIZE];
  	void          quietConsole(void);
- 	uint32_t      fZcCleanMode;     /* bergamotafb_zcclean: 0 never, 1 always (0127 behaviour), 2 auto (patch 0212) */
+ 	uint32_t      fZcCleanMode;     /* sweetfb_zcclean: 0 never, 1 always (0127 behaviour), 2 auto (patch 0212) */
 @@ -870,6 +880,20 @@ AppleCLCD::start(IOService *provider)
  		fFlushTicks = 1;
  	}
  	fVsync->setTimeoutUS(fVsyncUS);
 +	{
 +		int ce = 0;
-+		PE_parse_boot_argn("bergamotafb_copyearly", &ce, sizeof(ce));
++		PE_parse_boot_argn("sweetfb_copyearly", &ce, sizeof(ce));
 +		fCopyEarly = !fEarly && fFlip && ce != 0;
 +		if (fCopyEarly) {
 +			fCopyTimer = IOTimerEventSource::timerEventSource(this, &AppleCLCD::copyEarlyFired);
@@ -50,7 +50,7 @@ index c7bde02..6c7d3ff 100644
 +				OSSafeReleaseNULL(fCopyTimer);
 +				fCopyEarly = false;
 +			}
-+			IOLog("BERGAMOTA FB: bergamotafb_copyearly=1: %s\n", fCopyEarly ? "swaps are copied as soon as their gates open (1028)" :
++			IOLog("SWEET FB: sweetfb_copyearly=1: %s\n", fCopyEarly ? "swaps are copied as soon as their gates open (1028)" :
 +			    "no timer, swaps wait for the vsync tick");
 +		}
 +	}
@@ -70,7 +70,7 @@ index c7bde02..6c7d3ff 100644
 +AppleCLCD::copyEarlyFired(OSObject *owner, IOTimerEventSource *)
 +{
 +	AppleCLCD *fb = (AppleCLCD *)owner;
-+	BergamotaSurface *taken[4] = {};
++	SweetSurface *taken[4] = {};
 +
 +	if (fb->fPowerOff) {
 +		return;
@@ -91,19 +91,19 @@ index c7bde02..6c7d3ff 100644
 +		fb->fCopyTimer->setTimeoutUS(500);
 +		return;
 +	}
-+	uint8_t *rec = (uint8_t *)IOMallocData(BERGAMOTA_FB_SWAP_REC_SIZE);
++	uint8_t *rec = (uint8_t *)IOMallocData(SWEET_FB_SWAP_REC_SIZE);
 +	if (rec == NULL) {
 +		IOLockUnlock(fb->fLock);
 +		return;         /* the vsync tick takes it */
 +	}
-+	memcpy(rec, fb->fPending, BERGAMOTA_FB_SWAP_REC_SIZE);
++	memcpy(rec, fb->fPending, SWEET_FB_SWAP_REC_SIZE);
 +	fb->fDirty = false;
 +	memcpy(taken, fb->fPendHold, sizeof(taken));
 +	bzero(fb->fPendHold, sizeof(fb->fPendHold));
 +	IOLockUnlock(fb->fLock);
 +	fb->present(rec);
-+	IOFreeData(rec, BERGAMOTA_FB_SWAP_REC_SIZE);
-+	bergamota_hold_release(taken);      /* copied: CA may render into them again */
++	IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
++	sweet_hold_release(taken);      /* copied: CA may render into them again */
 +}
 +
  void
@@ -116,19 +116,19 @@ index c7bde02..6c7d3ff 100644
 +	if (fCopyEarly && !fPowerOff) {
 +		fCopyTimer->setTimeoutUS(1);    /* 1028: take it as soon as its gates open */
 +	}
- 	if ((++bergamota_fb_swap_count % 1000) == 0) {
- 		IOLog("BERGAMOTA FB: %llu swaps\n", bergamota_fb_swap_count);
+ 	if ((++sweet_fb_swap_count % 1000) == 0) {
+ 		IOLog("SWEET FB: %llu swaps\n", sweet_fb_swap_count);
  	}
 @@ -1918,6 +1990,15 @@ AppleCLCD::flipSetup(void)
-  * panel frame apart (bergamotafb_hz >= ~40, or bergamotafb_vsync=1): torn frames.
+  * panel frame apart (sweetfb_hz >= ~40, or sweetfb_vsync=1): torn frames.
   * Wait (bounded, one vsync plus slack) for the latch before drawing.
   */
 +/* 1028: whether a flip queued by scanAddr() still waits for the MDP's latch (waitLatch() would spin on it) */
 +bool
 +AppleCLCD::latchPending(void)
 +{
-+	volatile uint32_t *flush = (volatile uint32_t *)(fMdp + BERGAMOTA_MDP_CTL0 + BERGAMOTA_MDP_CTL_FLUSH);
-+	uint32_t mask = fLastFlush ? fLastFlush : (bergamota_mdp_pipes[fPipe].flush | BERGAMOTA_MDP_CTL_BIT);
++	volatile uint32_t *flush = (volatile uint32_t *)(fMdp + SWEET_MDP_CTL0 + SWEET_MDP_CTL_FLUSH);
++	uint32_t mask = fLastFlush ? fLastFlush : (sweet_mdp_pipes[fPipe].flush | SWEET_MDP_CTL_BIT);
 +	return (*flush & mask) != 0;
 +}
 +
