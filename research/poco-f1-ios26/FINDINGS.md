@@ -267,3 +267,9 @@ Fix: `push-inline-sampler.patch` (same directory). Tested on device as a one-ins
 - Black glass petals in the iOS 26 wallpaper come from space::rasterizeCylinderFragment (MercuryPoster). Skipping that pipeline removes the black.
 - Inputs: 256x512 R16Float, two 2048x2048 ASTC (6x6 sRGB, 4x4), MSAA render pass with resolve. Root cause not yet known.
 - Chlorophyll builds on Ubuntu (clang 21 + ld64.lld, iPhoneOS16.5 SDK, arm64 then PAC strip); it loads and runs on the phone.
+
+## Update: Linux-built driver runs as system compositor
+
+- The WSL-built libchlorophyll + bgmtl-inject boot fine in backboardd; Settings and its Wi-Fi page render correctly.
+- MercuryPoster variant fluidity.one renders acceptably (jagged mesh edges); space.* petals are still black.
+- Maps: compositor draws full-screen solid fills before/around the map IOSurface; cause of the black rectangle still open.
