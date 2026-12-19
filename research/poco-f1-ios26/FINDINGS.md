@@ -261,3 +261,9 @@ Fix: `push-inline-sampler.patch` (same directory). Tested on device as a one-ins
 ## 19.12: black home screen and lock screen = no wallpaper poster (now shows)
 * `PRBPosterExtensionDataStore` was at 59 and empty. Fix from NOTES 2026-12-13: `sweetpb26.dylib` linked into PosterBoard, plus Metal in PosterBoard and in MercuryPosterExtension (same method as Maps). The store migrates to 61 and the default `space.dynamic` poster renders, with glass in the dock and on the lock clock.
 * Open: the poster itself renders wrong (large white and black patches, dots). After `kill -9` of SpringBoard the home icons stay blank until a reboot.
+
+## Wallpaper: black petals located; driver builds on Linux (WSL)
+
+- Black glass petals in the iOS 26 wallpaper come from space::rasterizeCylinderFragment (MercuryPoster). Skipping that pipeline removes the black.
+- Inputs: 256x512 R16Float, two 2048x2048 ASTC (6x6 sRGB, 4x4), MSAA render pass with resolve. Root cause not yet known.
+- Chlorophyll builds on Ubuntu (clang 21 + ld64.lld, iPhoneOS16.5 SDK, arm64 then PAC strip); it loads and runs on the phone.
