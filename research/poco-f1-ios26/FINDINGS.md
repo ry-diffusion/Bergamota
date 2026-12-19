@@ -279,3 +279,9 @@ Fix: `push-inline-sampler.patch` (same directory). Tested on device as a one-ins
 - Cause: Mercury uploads ASTC mip chains from a KTX buffer; levels after 0 start 4 bytes off a block boundary. Apple hardware accepts that, the Adreno copy does not, so the glass normal maps were garbage.
 - Fix (bgmtl.m, buffer-to-texture copy): if the source offset is not 16-byte aligned and the format is compressed, copy through an aligned scratch buffer.
 - Verified on the phone, survives reboot (static variant). The animated variant is still black.
+
+## FIXED: black Maps and black animated wallpaper
+
+- Cause: CoreAnimation detaches some layers to hardware overlay planes, which this display port does not have, so they show black.
+- Fix: CA_DISABLE_DETACHED=1 for backboardd (/private/var/tmp/bgmtl-bb.env), then reboot.
+- Verified on the phone: Maps renders and pans; MercuryPoster space.dynamic renders.
