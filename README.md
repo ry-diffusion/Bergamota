@@ -5,7 +5,7 @@
 <h1 align="center">Bergamota Project</h1>
 
 <p align="center">
-  <b>Apple's iOS 18 on a Poco F1</b><br>
+  <b>Apple's iOS 26 on a Poco F1</b><br>
   Xiaomi <code>beryllium</code> · Qualcomm Snapdragon 845 · iOS 18.7.8 (22H352)
 </p>
 
