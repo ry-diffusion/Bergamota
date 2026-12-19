@@ -273,3 +273,9 @@ Fix: `push-inline-sampler.patch` (same directory). Tested on device as a one-ins
 - The WSL-built libchlorophyll + bgmtl-inject boot fine in backboardd; Settings and its Wi-Fi page render correctly.
 - MercuryPoster variant fluidity.one renders acceptably (jagged mesh edges); space.* petals are still black.
 - Maps: compositor draws full-screen solid fills before/around the map IOSurface; cause of the black rectangle still open.
+
+## FIXED: black glass petals in the iOS 26 blue wallpaper
+
+- Cause: Mercury uploads ASTC mip chains from a KTX buffer; levels after 0 start 4 bytes off a block boundary. Apple hardware accepts that, the Adreno copy does not, so the glass normal maps were garbage.
+- Fix (bgmtl.m, buffer-to-texture copy): if the source offset is not 16-byte aligned and the format is compressed, copy through an aligned scratch buffer.
+- Verified on the phone, survives reboot (static variant). The animated variant is still black.
