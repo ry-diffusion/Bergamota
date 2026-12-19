@@ -257,3 +257,7 @@ Fix: `push-inline-sampler.patch` (same directory). Tested on device as a one-ins
 ## 19.12 later: Metal in Maps; state of the sampler fix
 * The inline-sampler fix was briefly rolled back (Settings stopped taking taps) and is on again. Settings is also very slow without it, so the cause of that is still unknown.
 * Maps gets a Metal device with a copy of the injector (allowlist entry `com.apple.Maps`), an extra LC_LOAD_DYLIB in the app and the GPU IOKit/sandbox entitlements. It renders and the sheet has glass, but the main map area stays black below the status bar, although the sheet backdrop shows the map. `TU_DEBUG=sysmem` and skipping single compositor pipelines (`bgmtl.skip`) do not remove the black area. Open.
+
+## 19.12: black home screen and lock screen = no wallpaper poster (now shows)
+* `PRBPosterExtensionDataStore` was at 59 and empty. Fix from NOTES 2026-12-13: `sweetpb26.dylib` linked into PosterBoard, plus Metal in PosterBoard and in MercuryPosterExtension (same method as Maps). The store migrates to 61 and the default `space.dynamic` poster renders, with glass in the dock and on the lock clock.
+* Open: the poster itself renders wrong (large white and black patches, dots). After `kill -9` of SpringBoard the home icons stay blank until a reboot.
