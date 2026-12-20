@@ -297,4 +297,4 @@ Sources in `audio/`. No firmware is included (`tasfw.h`, the TAS2560 register ta
 ## 2026-12-20: speed
 - While swiping: display about 23/s, app 33/s, GPU 19-39 % busy, backboardd about 75 % CPU.
 - The A55 cluster was capped at 902 MHz by boot-args; `sweetcpufreq_little_max=100` removes the cap but did not cure the stutter.
-- Next test: `sweetfb_direct=1` (was missing, so the direct scanout path was off). Result not known yet.
+- `sweetfb_direct=1` does not help on this phone: the display SMMU probes `translate-or-unknown`, so zero-copy stays off (`mode=copy`, `pool_total=0`). The copy costs about 1.6 ms a frame, so it is not the main bottleneck; `backboardd` CPU time is the next thing to profile.
