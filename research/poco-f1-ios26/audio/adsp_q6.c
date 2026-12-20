@@ -1,0 +1,1766 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * adsp_q6.c: APR v2 protocol engine for SM8150 LPASS ADSP:
+ *   - Q6Core (AVCS readiness check)
+ *   - Q6AFE  (QUAD_MI2S_IBIT 1.536 MHz + QUATERNARY_MI2S_RX 0x1006 SD1 stereo +
+ *             QUATERNARY_MI2S_TX 0x1007 SD0 / PSEUDOPORT_01 0x8001 for voice)
+ *   - Q6ADM  (COPP ADM_TOPOLOGY_NONE 0x10312 + matrix routing)
+ *   - Q6ASM  (shared memory map of 0xE1000000 via SID 1<<32, 8 x 20 ms S16_LE
+ *             periods fed from /tmp/hot-audio.shm or built-in tone generator)
+ *   - Q6Voice (APR_SVC_ADSP_MVM 0x09 + CVS 0x0A + CVP 0x0B "default modem voice"
+ *              cellular voice call routing)
+ */
+#include <fcntl.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "adspd.h"
+
+/* ---- APR v2 framing & service IDs (techpack/audio/include/ipc/apr.h) ---- */
+#define APR_HDR_SIZE                            20u
+#define APR_HDR_FIELD_CMD                       0x0250u /* SEQ_CMD(2), len=5 dwords, v0 */
+#define APR_DOMAIN_ADSP                         4u
+#define APR_DOMAIN_APPS                         5u
+
+#define APR_SVC_ADSP_CORE                       0x03u
+#define APR_SVC_AFE                             0x04u
+#define APR_SVC_ASM                             0x07u
+#define APR_SVC_ADM                             0x08u
+#define APR_SVC_ADSP_MVM                        0x09u
+#define APR_SVC_ADSP_CVS                        0x0au
+#define APR_SVC_ADSP_CVP                        0x0bu
+
+#define APR_BASIC_RSP_RESULT                    0x000110e8u
+#define APR_CMD_DESTROY_SESSION                 0x0001003cu
+
+/* ---- AVCS / Q6Core ---- */
+#define AVCS_CMD_ADSP_EVENT_GET_STATE           0x0001290cu
+#define AVCS_CMDRSP_ADSP_EVENT_GET_STATE        0x0001290du
+
+/* ---- Q6AFE ---- */
+#define AFE_PORT_ID_QUATERNARY_MI2S_RX          0x1006u
+#define AFE_PORT_ID_QUATERNARY_MI2S_TX          0x1007u
+#define AFE_PORT_ID_SLIMBUS_0_TX                0x4001u
+#define AFE_PORT_ID_PSEUDOPORT_01               0x8001u
+
+#define AFE_PORT_CMD_DEVICE_START               0x000100e5u
+#define AFE_PORT_CMD_DEVICE_STOP                0x000100e6u
+#define AFE_PORT_CMD_SET_PARAM_V2               0x000100efu
+#define AFE_SVC_CMD_SET_PARAM                   0x000100f3u
+
+#define AFE_MODULE_AUDIO_DEV_INTERFACE          0x0001020cu
+#define AFE_PARAM_ID_I2S_CONFIG                 0x0001020du
+#define AFE_PARAM_ID_SLIMBUS_CONFIG             0x00010212u
+#define AFE_PARAM_ID_LPAIF_CLK_CONFIG           0x00010238u
+#define AFE_MODULE_CLOCK_SET                    0x0001028fu
+#define AFE_PARAM_ID_CLOCK_SET                  0x00010290u
+
+#define Q6AFE_LPASS_CLK_ID_QUAD_MI2S_IBIT       0x0106u
+#define Q6AFE_LPASS_CLK_ATTR_COUPLE_NO          0x0001u
+#define AFE_PORT_I2S_SD0                        0x0001u
+#define AFE_PORT_I2S_SD1                        0x0002u
+
+/* ---- Q6ADM ---- */
+#define ADM_CMD_MATRIX_MAP_ROUTINGS_V5          0x00010325u
+#define ADM_CMD_DEVICE_OPEN_V5                  0x00010326u
+#define ADM_CMD_DEVICE_CLOSE_V5                 0x00010327u
+#define ADM_CMDRSP_DEVICE_OPEN_V5               0x00010329u
+#define ADM_TOPOLOGY_NONE                       0x00010312u
+#define ADM_DEFAULT_COPP_TOPOLOGY               0x00010314u
+
+/* ---- Q6ASM ---- */
+#define ASM_SESSION_ID                          1u
+#define ASM_STREAM_ID                           1u
+#define ASM_PORT_ID                             ((ASM_SESSION_ID << 8) | ASM_STREAM_ID)
+#define ASM_SESSION_ID_TX                       2u
+#define ASM_PORT_ID_TX                          ((ASM_SESSION_ID_TX << 8) | 1u)
+
+#define ASM_CMD_SHARED_MEM_MAP_REGIONS          0x00010d92u
+#define ASM_CMDRSP_SHARED_MEM_MAP_REGIONS       0x00010d93u
+#define ASM_CMD_SHARED_MEM_UNMAP_REGIONS        0x00010d94u
+#define ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2        0x00010d98u
+#define ASM_DATA_EVENT_WRITE_DONE_V2            0x00010d99u
+#define ASM_DATA_EVENT_READ_DONE_V2             0x00010d9au
+#define ASM_SESSION_CMD_RUN_V2                  0x00010daau
+#define ASM_DATA_CMD_WRITE_V2                   0x00010dabu
+#define ASM_DATA_CMD_READ_V2                    0x00010dacu
+#define ASM_STREAM_CMD_CLOSE                    0x00010bcdu
+#define ASM_STREAM_CMD_OPEN_WRITE_V3            0x00010db3u
+#define ASM_STREAM_CMD_OPEN_READ_V3             0x00010db4u
+#define ASM_STREAM_CMD_SET_ENCDEC_PARAM         0x00010c10u
+#define ASM_PARAM_ID_ENCDEC_ENC_CFG_BLK_V2      0x00010da3u
+#define ASM_SESSION_CMD_PAUSE                   0x00010bd3u
+#define READ_TOKEN_FLAG                         0x40000000u
+
+#define ASM_DEFAULT_POPP_TOPOLOGY               0x00010be4u
+#define ASM_TOPOLOGY_NONE                       0x00010c68u
+#define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2      0x00010da5u
+#define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V4      0x0001320cu
+
+/* ---- Q6Voice (SM8150 CVD v2.3/2.4, verified against stock RMX1931 Image) ---- */
+#define VSS_IMVM_CMD_CREATE_PASSIVE_CTL_SESSION 0x000110ffu
+#define VSS_IMVM_CMD_START_VOICE                0x00011190u
+#define VSS_IMVM_CMD_STOP_VOICE                 0x00011192u
+#define VSS_IMVM_CMD_ATTACH_VOCPROC             0x0001123eu
+#define VSS_IMVM_CMD_DETACH_VOCPROC             0x0001123fu
+#define VSS_IMVM_CMD_SET_POLICY_DUAL_CONTROL    0x00011327u
+
+#define VSS_ISTREAM_CMD_CREATE_PASSIVE_CTL_SESS 0x00011140u
+#define VSS_IVOLUME_CMD_MUTE_V2                 0x0001138bu
+
+#define VSS_IVOCPROC_CMD_ENABLE                 0x000100c6u
+#define VSS_IVOCPROC_CMD_DISABLE                0x000110e1u
+#define VSS_IVOCPROC_CMD_CREATE_FULL_CTL_V2     0x000112bfu
+#define VSS_IVOCPROC_CMD_CREATE_FULL_CTL_V3     0x00013169u
+#define VSS_IVOCPROC_CMD_TOPOLOGY_COMMIT        0x00013198u
+#define VSS_ICOMMON_CMD_SET_PARAM_V2            0x0001133du
+#define VSS_ICOMMON_CMD_SET_PARAM_V3            0x00013245u
+
+#define VSS_NETWORK_ID_DEFAULT                  0x0001135eu
+#define VSS_IVOCPROC_TOPOLOGY_ID_NONE           0x00010f70u
+#define VSS_IVOCPROC_TOPOLOGY_ID_TX_SM_ECNS     0x00010f71u
+#define VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT     0x00010f77u
+#define VSS_IVOCPROC_VOCPROC_MODE_EC_INT_MIXING 0x00010f7cu
+#define VSS_MODULE_CVD_GENERIC                  0x0001316eu
+#define VSS_PARAM_VOCPROC_RX_CHANNEL_INFO       0x0001328eu
+#define VSS_PARAM_VOCPROC_TX_CHANNEL_INFO       0x0001328fu
+#define VSS_PARAM_VOCPROC_EC_REF_CHANNEL_INFO   0x00013290u
+#define VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO   0x00013253u
+#define VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO   0x00013254u
+
+#define WRITE_TOKEN_FLAG                        0x80000000u
+#define AMP_SILENCE_SHUTOFF_MS                  3000ULL
+
+struct apr_hdr {
+	uint16_t hdr_field;
+	uint16_t pkt_size;
+	uint8_t  src_svc;
+	uint8_t  src_domain;
+	uint16_t src_port;
+	uint8_t  dest_svc;
+	uint8_t  dest_domain;
+	uint16_t dest_port;
+	uint32_t token;
+	uint32_t opcode;
+} __attribute__((packed));
+
+/* Synchronous APR command waiter state */
+static struct {
+	bool     waiting;
+	uint32_t want_token;
+	uint32_t expect_opcode;
+	bool     done;
+	uint32_t rsp_opcode;
+	uint32_t basic_status;
+	uint16_t src_port;
+	uint32_t words[8];
+} sync_wait;
+
+static uint32_t next_cmd_token = 1u;
+static uint8_t  period_ready[ADSP_DMA_PERIODS];
+static uint64_t last_nonsilent_ms;
+static uint64_t last_voice_poll_ms;
+static uint64_t voice_retry_after_ms;
+static bool     afe_tx_running;
+static bool     afe_slim_tx_running;
+static uint32_t mic_map_handle;
+static int      mic_copp_id = -1;
+static bool     mic_stream_up;
+static uint32_t mic_periods_read;
+static int      q6_send_mic_period_read(uint32_t idx);
+static uint16_t voice_tx_port = AFE_PORT_ID_QUATERNARY_MI2S_TX;
+static uint16_t voice_src_port;
+static uint32_t g_last_voice_mode;
+
+/* Built-in test tone state */
+static uint64_t tone_frames_left;
+static uint64_t tone_frames_total;
+static uint64_t tone_phase_idx;
+
+static int
+apr_send_raw(uint8_t svc, uint16_t src_port, uint16_t dst_port, uint32_t token,
+    uint32_t opcode, const void *payload, uint16_t payload_size)
+{
+	uint8_t pkt[APR_HDR_SIZE + 512];
+	struct apr_hdr h;
+
+	if (payload_size > sizeof(pkt) - APR_HDR_SIZE) {
+		return -1;
+	}
+	h.hdr_field = APR_HDR_FIELD_CMD;
+	h.pkt_size = (uint16_t)(APR_HDR_SIZE + payload_size);
+	h.src_svc = svc;
+	h.src_domain = APR_DOMAIN_APPS;
+	h.src_port = src_port;
+	h.dest_svc = svc;
+	h.dest_domain = APR_DOMAIN_ADSP;
+	h.dest_port = dst_port;
+	h.token = token;
+	h.opcode = opcode;
+
+	memcpy(pkt, &h, APR_HDR_SIZE);
+	if (payload_size > 0 && payload != NULL) {
+		memcpy(pkt + APR_HDR_SIZE, payload, payload_size);
+	}
+	return adsp_apr_send(pkt, APR_HDR_SIZE + payload_size);
+}
+
+static int
+apr_call_ex(uint8_t svc, uint16_t src_port, uint16_t dst_port, uint32_t opcode,
+    const void *payload, uint16_t payload_size, uint32_t expect_rsp_op,
+    uint16_t *out_from_port, uint32_t out_words[4], unsigned timeout_ms)
+{
+	uint32_t seq = next_cmd_token++;
+	uint32_t tok;
+	uint64_t deadline;
+
+	if (next_cmd_token >= 0x7000u) {
+		next_cmd_token = 1u;
+	}
+	if (svc == APR_SVC_ASM) {
+		uint16_t sess_bits = (src_port & 0xff00u) ?
+		    (src_port & 0xff00u) : (uint16_t)(ASM_SESSION_ID << 8);
+		tok = ((seq & 0x7fffu) << 16) | sess_bits;
+	} else {
+		tok = seq;
+	}
+	memset(&sync_wait, 0, sizeof(sync_wait));
+	sync_wait.waiting = true;
+	sync_wait.want_token = tok;
+	sync_wait.expect_opcode = expect_rsp_op;
+
+	if (apr_send_raw(svc, src_port, dst_port, tok, opcode, payload, payload_size) != 0) {
+		sync_wait.waiting = false;
+		return -1;
+	}
+
+	deadline = now_ms() + timeout_ms;
+	while (!sync_wait.done && now_ms() < deadline && !g_stop_requested) {
+		(void)adsp_glink_poll(5);
+	}
+	sync_wait.waiting = false;
+
+	if (!sync_wait.done) {
+		adsp_log("apr: timeout svc=%u op=0x%x port=0x%x->0x%x",
+		    svc, opcode, src_port, dst_port);
+		return -1;
+	}
+	if (sync_wait.rsp_opcode == APR_BASIC_RSP_RESULT) {
+		if (sync_wait.basic_status != 0) {
+			adsp_log("apr: svc=%u op=0x%x failed status=0x%x",
+			    svc, opcode, sync_wait.basic_status);
+			return -(int)sync_wait.basic_status;
+		}
+		if (expect_rsp_op != 0 && expect_rsp_op != APR_BASIC_RSP_RESULT) {
+			adsp_log("apr: svc=%u op=0x%x got basic ACK without 0x%x",
+			    svc, opcode, expect_rsp_op);
+			return -1;
+		}
+	} else if (expect_rsp_op != 0 && sync_wait.rsp_opcode != expect_rsp_op) {
+		adsp_log("apr: unexpected rsp 0x%x for op 0x%x", sync_wait.rsp_opcode, opcode);
+		return -1;
+	}
+
+	if (out_from_port != NULL) {
+		*out_from_port = sync_wait.src_port;
+	}
+	if (out_words != NULL) {
+		memcpy(out_words, sync_wait.words, 4 * sizeof(uint32_t));
+	}
+	return 0;
+}
+
+static int
+apr_call(uint8_t svc, uint16_t port, uint32_t opcode, const void *payload,
+    uint16_t payload_size, uint32_t expect_rsp_op, uint32_t out_words[4])
+{
+	return apr_call_ex(svc, port, port, opcode, payload, payload_size,
+	    expect_rsp_op, NULL, out_words, 2000);
+}
+
+void
+adsp_apr_rx(const uint8_t *data, uint32_t len)
+{
+	struct apr_hdr h;
+	uint32_t hdr_bytes, body_bytes;
+	const uint8_t *body;
+
+	if (len < APR_HDR_SIZE) {
+		return;
+	}
+	memcpy(&h, data, APR_HDR_SIZE);
+	hdr_bytes = ((h.hdr_field >> 4) & 0x0fu) * 4u;
+	if (hdr_bytes < APR_HDR_SIZE || hdr_bytes > len) {
+		return;
+	}
+	body = data + hdr_bytes;
+	body_bytes = len - hdr_bytes;
+
+	/* Async DMA read completion from Q6ASM capture (SLIMBUS_0_TX -> mic_pcm[]) */
+	if (h.opcode == ASM_DATA_EVENT_READ_DONE_V2) {
+		uint32_t idx = h.token & ~READ_TOKEN_FLAG;
+		if (idx < ADSP_DMA_PERIODS && mic_stream_up) {
+			int16_t mono[ADSP_PCM_PERIOD_FRAMES];
+			uint64_t pa = ADSP_MIC_DMA_PA + (uint64_t)idx * ADSP_DMA_PERIOD_ALLOC;
+			if (pm_rd(pa, mono, sizeof(mono)) == 0) {
+				int32_t peak = 0;
+				uint64_t sumsq = 0;
+				if (g_shm != NULL) {
+					uint32_t mw = __atomic_load_n(&g_shm->mic_write_frames, __ATOMIC_RELAXED);
+					uint32_t mask = HOT_AUDIO_MIC_RING_FRAMES - 1u;
+					for (uint32_t f = 0; f < ADSP_PCM_PERIOD_FRAMES; f++) {
+						int16_t s = mono[f];
+						int32_t a = s < 0 ? -s : s;
+						if (a > peak) peak = a;
+						sumsq += (uint64_t)(a * a);
+						uint32_t pos = ((mw + f) & mask) * 4u;
+						g_shm->mic_pcm[pos + 0] = s;
+						g_shm->mic_pcm[pos + 1] = s;
+						g_shm->mic_pcm[pos + 2] = s;
+						g_shm->mic_pcm[pos + 3] = s;
+					}
+					__atomic_store_n(&g_shm->mic_write_frames, mw + ADSP_PCM_PERIOD_FRAMES, __ATOMIC_RELEASE);
+				}
+				mic_periods_read++;
+				if (mic_periods_read == 1 || mic_periods_read == 50u) {
+					FILE *mf = fopen("/tmp/mic_capture.log", "a");
+					if (mf) {
+						fprintf(mf, "MIC period=%u peak=%d rms=%.1f\n",
+							mic_periods_read, peak, sqrt((double)sumsq / (double)ADSP_PCM_PERIOD_FRAMES));
+						fclose(mf);
+					}
+				}
+			}
+			(void)q6_send_mic_period_read(idx);
+		}
+		return;
+	}
+
+	/* Async DMA write completion from Q6ASM */
+	if (h.opcode == ASM_DATA_EVENT_WRITE_DONE_V2) {
+		static uint32_t wr_ok_logs;
+		uint32_t idx = h.token & ~WRITE_TOKEN_FLAG;
+		if (idx < ADSP_DMA_PERIODS) {
+			period_ready[idx] = 1;
+		}
+		if (body_bytes >= 16) {
+			uint32_t wr_status = 0;
+			memcpy(&wr_status, body + 12, 4);
+			if (wr_status != 0) {
+				static uint32_t wr_err_logs;
+				if (wr_err_logs++ < 8u) {
+					adsp_log("q6asm: WRITE_DONE idx=%u status=0x%x", idx, wr_status);
+				}
+			} else if (wr_ok_logs == 0) {
+				wr_ok_logs = 1;
+				adsp_smmu_check_fault("first-write-done");
+				adsp_log("q6asm: first WRITE_DONE_V2 idx=%u ok", idx);
+			}
+		} else if (wr_ok_logs == 0) {
+			wr_ok_logs = 1;
+			adsp_smmu_check_fault("first-write-done");
+			adsp_log("q6asm: first WRITE_DONE_V2 idx=%u ok", idx);
+		}
+		return;
+	}
+
+	if (sync_wait.waiting && h.token == sync_wait.want_token) {
+		if (h.opcode == APR_BASIC_RSP_RESULT && body_bytes >= 8) {
+			uint32_t bstat = 0;
+			memcpy(&bstat, body + 4, 4);
+			if (bstat == 0 && sync_wait.expect_opcode != 0 &&
+			    sync_wait.expect_opcode != APR_BASIC_RSP_RESULT) {
+				/* Intermediate APR_BASIC_RSP_RESULT(status=0); keep waiting for CMDRSP */
+				return;
+			}
+			sync_wait.basic_status = bstat;
+		}
+		sync_wait.rsp_opcode = h.opcode;
+		sync_wait.src_port = h.src_port;
+		memset(sync_wait.words, 0, sizeof(sync_wait.words));
+		if (body_bytes > 0) {
+			size_t cp = body_bytes < sizeof(sync_wait.words) ?
+			    body_bytes : sizeof(sync_wait.words);
+			memcpy(sync_wait.words, body, cp);
+		}
+		sync_wait.done = true;
+		return;
+	}
+
+	if (h.opcode == APR_BASIC_RSP_RESULT && body_bytes >= 8) {
+		uint32_t late_stat = 0;
+		memcpy(&late_stat, body + 4, 4);
+		if (late_stat == 0) {
+			return;
+		}
+	}
+
+	{
+		static uint32_t unmatched_logs;
+		if (unmatched_logs < 32u) {
+			uint32_t w0 = 0, w1 = 0;
+			if (body_bytes >= 4) {
+				memcpy(&w0, body, 4);
+			}
+			if (body_bytes >= 8) {
+				memcpy(&w1, body + 4, 4);
+			}
+			unmatched_logs++;
+			adsp_log("apr rx: unmatched svc=%u op=0x%x tok=0x%x port=0x%x->0x%x len=%u w0=0x%x w1=0x%x",
+			    h.src_svc, h.opcode, h.token, h.src_port, h.dest_port, len, w0, w1);
+		}
+	}
+}
+
+/* ============================================================================
+ * 1. Q6Core Readiness + Q6AFE Quaternary MI2S Setup
+ * ============================================================================ */
+
+static int
+q6core_wait_ready(unsigned timeout_ms)
+{
+	uint64_t end = now_ms() + timeout_ms;
+	uint32_t words[4] = { 0 };
+
+	while (now_ms() < end && !g_stop_requested) {
+		if (apr_call_ex(APR_SVC_ADSP_CORE, 0, 0, AVCS_CMD_ADSP_EVENT_GET_STATE,
+		    NULL, 0, AVCS_CMDRSP_ADSP_EVENT_GET_STATE, NULL, words, 400) == 0 &&
+		    words[0] == 1u) {
+			g_status.q6_core_ready = true;
+			adsp_log("q6core: AVCS audio_pd ready (state=1)");
+			return 0;
+		}
+		(void)adsp_glink_poll(150);
+	}
+	adsp_log("q6core: timeout waiting for AVCS_CMDRSP_ADSP_EVENT_GET_STATE==1");
+	return -1;
+}
+
+static int
+q6afe_set_quad_mi2s_clk(uint32_t freq_hz)
+{
+	struct {
+		uint32_t payload_size;
+		uint32_t payload_addr_lsw;
+		uint32_t payload_addr_msw;
+		uint32_t mem_map_handle;
+		uint32_t module_id;
+		uint32_t param_id;
+		uint16_t param_size;
+		uint16_t reserved;
+		uint32_t clk_set_minor_version;
+		uint32_t clk_id;
+		uint32_t clk_freq_in_hz;
+		uint16_t clk_attri;
+		uint16_t clk_root;
+		uint32_t enable;
+	} __attribute__((packed)) pkt = {
+		.payload_size          = 12u + 20u,
+		.module_id             = AFE_MODULE_CLOCK_SET,
+		.param_id              = AFE_PARAM_ID_CLOCK_SET,
+		.param_size            = 20u,
+		.clk_set_minor_version = 1u,
+		.clk_id                = Q6AFE_LPASS_CLK_ID_QUAD_MI2S_IBIT,
+		.clk_freq_in_hz        = freq_hz,
+		.clk_attri             = Q6AFE_LPASS_CLK_ATTR_COUPLE_NO,
+		.clk_root              = 0u,
+		.enable                = freq_hz > 0 ? 1u : 0u,
+	};
+
+	if (apr_call(APR_SVC_AFE, 0, AFE_SVC_CMD_SET_PARAM, &pkt, sizeof(pkt), 0, NULL) == 0) {
+		return 0;
+	}
+
+	/* Legacy LPAIF_CLK_CONFIG fallback */
+	struct {
+		uint16_t port_id;
+		uint16_t payload_size;
+		uint32_t payload_addr_lsw;
+		uint32_t payload_addr_msw;
+		uint32_t mem_map_handle;
+		uint32_t module_id;
+		uint32_t param_id;
+		uint16_t param_size;
+		uint16_t reserved0;
+		uint32_t minor_version;
+		uint32_t clk_val1;
+		uint32_t clk_val2;
+		uint16_t clk_src;
+		uint16_t clk_root;
+		uint16_t clk_set_mode;
+		uint16_t reserved1;
+	} __attribute__((packed)) legacy = {
+		.port_id       = AFE_PORT_ID_QUATERNARY_MI2S_RX,
+		.payload_size  = 12u + 20u,
+		.module_id     = AFE_MODULE_AUDIO_DEV_INTERFACE,
+		.param_id      = AFE_PARAM_ID_LPAIF_CLK_CONFIG,
+		.param_size    = 20u,
+		.minor_version = 1u,
+		.clk_val1      = freq_hz,
+		.clk_src       = 1u,
+		.clk_set_mode  = 1u,
+	};
+	return apr_call(APR_SVC_AFE, 0, AFE_PORT_CMD_SET_PARAM_V2, &legacy, sizeof(legacy), 0, NULL);
+}
+
+static int
+q6afe_start_i2s_port(uint16_t port_id, uint16_t sd_line_mode, uint16_t mono_stereo)
+{
+	/*
+	 * Stock q6afe (afe_port_start -> q6common_pack_pp_params -> afe_port_apr_send_pkt)
+	 * sends sizeof(union afe_port_config) == 128 (0x80) bytes for param_size
+	 * (payload_size = 12 + 128 = 140 = 0x8c, total APR packet = 176 = 0xb0 B).
+	 */
+	struct {
+		uint16_t port_id;
+		uint16_t payload_size;
+		uint32_t payload_addr_lsw;
+		uint32_t payload_addr_msw;
+		uint32_t mem_map_handle;
+		uint32_t module_id;
+		uint32_t param_id;
+		uint16_t param_size;
+		uint16_t pad;
+		uint32_t i2s_cfg_minor_version;
+		uint16_t bit_width;
+		uint16_t channel_mode;
+		uint16_t mono_stereo;
+		uint16_t ws_src;
+		uint32_t sample_rate;
+		uint16_t data_format;
+		uint16_t reserved;
+		uint8_t  union_pad[108];
+	} __attribute__((packed)) cfg = {
+		.port_id               = port_id,
+		.payload_size          = 12u + 128u,
+		.module_id             = AFE_MODULE_AUDIO_DEV_INTERFACE,
+		.param_id              = AFE_PARAM_ID_I2S_CONFIG,
+		.param_size            = 128u,
+		.i2s_cfg_minor_version = 1u,
+		.bit_width             = 16u,
+		.channel_mode          = sd_line_mode,
+		.mono_stereo           = mono_stereo,
+		.ws_src                = 1u, /* internal master WS */
+		.sample_rate           = HAKIOS_AUDIO_RATE,
+		.data_format           = 0u, /* linear PCM */
+	};
+	struct {
+		uint16_t port_id;
+		uint16_t reserved;
+	} __attribute__((packed)) start = { .port_id = port_id, .reserved = 0 };
+
+	/* Stop port first in case of warm state, ignore error */
+	(void)apr_call(APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_STOP, &start, sizeof(start), 0, NULL);
+
+	if (apr_call(APR_SVC_AFE, 0, AFE_PORT_CMD_SET_PARAM_V2, &cfg, sizeof(cfg), 0, NULL) != 0) {
+		cfg.payload_size = 12u + 20u;
+		cfg.param_size = 20u;
+		if (apr_call(APR_SVC_AFE, 0, AFE_PORT_CMD_SET_PARAM_V2,
+		    &cfg, (uint16_t)(sizeof(cfg) - sizeof(cfg.union_pad)), 0, NULL) != 0) {
+			return -1;
+		}
+	}
+	if (apr_call(APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_START, &start, sizeof(start), 0, NULL) != 0) {
+		return -1;
+	}
+	adsp_log("q6afe: port 0x%04x started (sd_mode=%u stereo=%u 48kHz 16-bit)",
+	    port_id, sd_line_mode, mono_stereo);
+	return 0;
+}
+
+static void
+q6afe_stop_port(uint16_t port_id)
+{
+	struct {
+		uint16_t port_id;
+		uint16_t reserved;
+	} __attribute__((packed)) stop = { .port_id = port_id, .reserved = 0 };
+
+	(void)apr_call(APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_STOP, &stop, sizeof(stop), 0, NULL);
+}
+
+static int
+q6afe_start_slimbus_tx(uint16_t port_id, uint8_t ch_id)
+{
+	struct {
+		uint16_t port_id;
+		uint16_t payload_size;
+		uint32_t payload_address_lsw;
+		uint32_t payload_address_msw;
+		uint32_t mem_map_handle;
+		uint32_t module_id;
+		uint32_t param_id;
+		uint16_t param_size;
+		uint16_t reserved;
+		uint32_t sb_cfg_minor_version;
+		uint16_t slimbus_dev_id;
+		uint16_t bit_width;
+		uint16_t data_format;
+		uint16_t num_channels;
+		uint8_t  shared_ch_mapping[8];
+		uint32_t sample_rate;
+	} __attribute__((packed)) cfg;
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.port_id              = port_id;
+	cfg.payload_size         = 12u + 24u;
+	cfg.module_id            = AFE_MODULE_AUDIO_DEV_INTERFACE;
+	cfg.param_id             = AFE_PARAM_ID_SLIMBUS_CONFIG;
+	cfg.param_size           = 24u;
+	cfg.sb_cfg_minor_version = 1u;
+	cfg.slimbus_dev_id       = 0u; /* AFE_SLIMBUS_DEVICE_1 */
+	cfg.bit_width            = 16u;
+	cfg.data_format          = 0u;
+	cfg.num_channels         = 1u;
+	cfg.shared_ch_mapping[0] = ch_id;
+	cfg.sample_rate          = HAKIOS_AUDIO_RATE;
+
+	if (apr_call(APR_SVC_AFE, 0, AFE_PORT_CMD_SET_PARAM_V2, &cfg, sizeof(cfg), 0, NULL) != 0) {
+		adsp_log("q6afe: SLIMBUS_CONFIG on 0x%x ch=%u failed", port_id, ch_id);
+		return -1;
+	}
+	struct {
+		uint16_t port_id;
+		uint16_t reserved;
+	} __attribute__((packed)) start = { .port_id = port_id, .reserved = 0 };
+	if (apr_call(APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_START, &start, sizeof(start), 0, NULL) != 0) {
+		adsp_log("q6afe: DEVICE_START on 0x%x failed", port_id);
+		return -1;
+	}
+	adsp_log("q6afe: SLIMBUS_0_TX 0x%x ch=%u started (48kHz mono 16-bit)", port_id, ch_id);
+	return 0;
+}
+
+static int
+q6_send_mic_period_read(uint32_t idx)
+{
+	struct {
+		uint32_t buf_addr_lsw;
+		uint32_t buf_addr_msw;
+		uint32_t mem_map_handle;
+		uint32_t buf_size;
+		uint32_t seq_id;
+	} __attribute__((packed)) rd = {
+		.buf_addr_lsw   = ADSP_MIC_DMA_IOVA + idx * ADSP_DMA_PERIOD_ALLOC,
+		.buf_addr_msw   = ADSP_DSP_IOVA_HIGH,
+		.mem_map_handle = mic_map_handle,
+		.buf_size       = ADSP_PCM_PERIOD_FRAMES * 2u, /* 960 B mono 20ms */
+		.seq_id         = idx,
+	};
+	return apr_send_raw(APR_SVC_ASM, ASM_PORT_ID_TX, ASM_PORT_ID_TX,
+	    READ_TOKEN_FLAG | idx, ASM_DATA_CMD_READ_V2, &rd, sizeof(rd));
+}
+
+int
+adsp_q6_bringup_capture(void)
+{
+	if (mic_stream_up) return 0;
+	FILE *mf = fopen("/tmp/mic_capture.log", "w");
+	if (mf) { fprintf(mf, "=== adsp_q6_bringup_capture ===\n"); fclose(mf); }
+
+	if (!afe_slim_tx_running) {
+		if (q6afe_start_slimbus_tx(AFE_PORT_ID_SLIMBUS_0_TX, 136u) != 0)
+			return -1;
+		afe_slim_tx_running = true;
+	}
+
+	/* 1. Map 32 KiB capture DMA pool at 0xE1010000 */
+	if (mic_map_handle == 0) {
+		struct {
+			uint16_t mem_pool_id;
+			uint16_t num_regions;
+			uint32_t property_flag;
+			uint32_t shm_addr_lsw;
+			uint32_t shm_addr_msw;
+			uint32_t mem_size_bytes;
+		} __attribute__((packed)) map_cmd = {
+			.mem_pool_id    = 3u,
+			.num_regions    = 1u,
+			.property_flag  = 0u,
+			.shm_addr_lsw   = ADSP_MIC_DMA_IOVA,
+			.shm_addr_msw   = ADSP_DSP_IOVA_HIGH,
+			.mem_size_bytes = ADSP_DMA_TOTAL_BYTES,
+		};
+		uint32_t words[4] = { 0 };
+		if (apr_call(APR_SVC_ASM, 0, ASM_CMD_SHARED_MEM_MAP_REGIONS, &map_cmd, sizeof(map_cmd),
+		    ASM_CMDRSP_SHARED_MEM_MAP_REGIONS, words) != 0 || words[0] == 0) {
+			adsp_log("q6asm: mic SHARED_MEM_MAP_REGIONS failed");
+			return -1;
+		}
+		mic_map_handle = words[0];
+	}
+
+	/* 2. Open Q6ASM read stream on session 2 */
+	struct {
+		uint32_t mode_flags;
+		uint32_t src_endpointype;
+		uint32_t preprocopo_id;
+		uint32_t enc_cfg_id;
+		uint16_t bits_per_sample;
+		uint16_t reserved;
+	} __attribute__((packed)) open_rd = {
+		.mode_flags      = 0u,
+		.src_endpointype = 0u,
+		.preprocopo_id   = ASM_TOPOLOGY_NONE,
+		.enc_cfg_id      = ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2,
+		.bits_per_sample = 16u,
+		.reserved        = 0u,
+	};
+	if (apr_call(APR_SVC_ASM, ASM_PORT_ID_TX, ASM_STREAM_CMD_OPEN_READ_V3,
+	    &open_rd, sizeof(open_rd), 0, NULL) != 0) {
+		adsp_log("q6asm: ASM_STREAM_CMD_OPEN_READ_V3 failed");
+		return -1;
+	}
+
+	/* 3. Open Q6ADM TX COPP on AFE_PORT_ID_SLIMBUS_0_TX (0x4001) */
+	struct {
+		uint16_t flags;
+		uint16_t mode_of_operation;
+		uint16_t endpoint_id_1;
+		uint16_t endpoint_id_2;
+		uint32_t topology_id;
+		uint16_t dev_num_channel;
+		uint16_t bit_width;
+		uint32_t sample_rate;
+		uint8_t  dev_channel_mapping[8];
+	} __attribute__((packed)) adm_tx = {
+		.flags               = 0x0000u,
+		.mode_of_operation   = 2u, /* ADM_PATH_LIVE_REC */
+		.endpoint_id_1       = AFE_PORT_ID_SLIMBUS_0_TX,
+		.endpoint_id_2       = 0xffffu,
+		.topology_id         = ADM_TOPOLOGY_NONE,
+		.dev_num_channel     = 1u,
+		.bit_width           = 16u,
+		.sample_rate         = HAKIOS_AUDIO_RATE,
+		.dev_channel_mapping = { 3, 0, 0, 0, 0, 0, 0, 0 }, /* FC mono */
+	};
+	uint32_t words[4] = { 0 };
+	if (apr_call(APR_SVC_ADM, AFE_PORT_ID_SLIMBUS_0_TX, ADM_CMD_DEVICE_OPEN_V5,
+	    &adm_tx, sizeof(adm_tx), ADM_CMDRSP_DEVICE_OPEN_V5, words) != 0 || words[0] != 0) {
+		adsp_log("q6adm: TX COPP open on 0x4001 failed status=0x%x", words[0]);
+		return -1;
+	}
+	mic_copp_id = (int)(words[1] & 0xffffu);
+
+	/* 4. Map AUDIO_TX matrix (matrix_id=1) session 2 -> mic_copp_id */
+	struct {
+		uint32_t matrix_id;
+		uint32_t num_sessions;
+		uint16_t session_id;
+		uint16_t num_copps;
+		uint16_t copp_id;
+		uint16_t reserved;
+	} __attribute__((packed)) route_tx = {
+		.matrix_id    = 1u, /* AUDIO_TX */
+		.num_sessions = 1u,
+		.session_id   = ASM_SESSION_ID_TX,
+		.num_copps    = 1u,
+		.copp_id      = (uint16_t)mic_copp_id,
+	};
+	if (apr_call(APR_SVC_ADM, 0, ADM_CMD_MATRIX_MAP_ROUTINGS_V5,
+	    &route_tx, sizeof(route_tx), 0, NULL) != 0) {
+		adsp_log("q6adm: TX MATRIX_MAP_ROUTINGS failed");
+		return -1;
+	}
+
+	/* 5. Set encoder format: 48 kHz mono 16-bit signed PCM */
+	struct {
+		uint32_t param_id;
+		uint32_t param_size;
+		uint32_t frames_per_buf;
+		uint32_t enc_cfg_blk_size;
+		uint16_t num_channels;
+		uint16_t bits_per_sample;
+		uint32_t sample_rate;
+		uint16_t is_signed;
+		uint16_t reserved;
+		uint8_t  channel_mapping[8];
+	} __attribute__((packed)) enc_cfg = {
+		.param_id         = ASM_PARAM_ID_ENCDEC_ENC_CFG_BLK_V2,
+		.param_size       = 8u + 20u,
+		.frames_per_buf   = 1u,
+		.enc_cfg_blk_size = 20u,
+		.num_channels     = 1u,
+		.bits_per_sample  = 16u,
+		.sample_rate      = HAKIOS_AUDIO_RATE,
+		.is_signed        = 1u,
+		.channel_mapping  = { 3, 0, 0, 0, 0, 0, 0, 0 },
+	};
+	if (apr_call(APR_SVC_ASM, ASM_PORT_ID_TX, ASM_STREAM_CMD_SET_ENCDEC_PARAM,
+	    &enc_cfg, sizeof(enc_cfg), 0, NULL) != 0) {
+		adsp_log("q6asm: mic SET_ENCDEC_PARAM failed");
+		return -1;
+	}
+
+	/* 6. RUN_V2 and prime 8 x 20ms read buffers */
+	struct { uint32_t flags, time_lsw, time_msw; } __attribute__((packed)) run_cmd = { 0, 0, 0 };
+	if (apr_call(APR_SVC_ASM, ASM_PORT_ID_TX, ASM_SESSION_CMD_RUN_V2,
+	    &run_cmd, sizeof(run_cmd), 0, NULL) != 0) {
+		adsp_log("q6asm: mic RUN_V2 failed");
+		return -1;
+	}
+	mic_stream_up = true;
+	for (uint32_t p = 0; p < ADSP_DMA_PERIODS; p++)
+		(void)q6_send_mic_period_read(p);
+
+	mf = fopen("/tmp/mic_capture.log", "a");
+	if (mf) {
+		fprintf(mf, "MIC CAPTURE STARTED! copp=%d map=0x%x\n", mic_copp_id, mic_map_handle);
+		fclose(mf);
+	}
+	adsp_log("q6asm: mic capture streaming (0x4001 ch=136 copp=%d)", mic_copp_id);
+	return 0;
+}
+
+/* ============================================================================
+ * 2. Q6ADM + Q6ASM Stereo 48 kHz PCM Stream & Ring Feede
+ * ============================================================================ */
+
+static int
+q6asm_map_dma_pool(void)
+{
+	struct {
+		uint16_t mem_pool_id;
+		uint16_t num_regions;
+		uint32_t property_flag;
+		uint32_t shm_addr_lsw;
+		uint32_t shm_addr_msw;
+		uint32_t mem_size_bytes;
+	} __attribute__((packed)) map_cmd = {
+		.mem_pool_id    = 3u, /* ADSP_MEMORY_MAP_SHMEM8_4K_POOL */
+		.num_regions    = 1u,
+		.property_flag  = 0u, /* physical / SMMU Stage-1 IOVA */
+		.shm_addr_lsw   = ADSP_DMA_IOVA,
+		.shm_addr_msw   = ADSP_DSP_IOVA_HIGH,
+		.mem_size_bytes = ADSP_DMA_TOTAL_BYTES,
+	};
+	uint32_t words[4] = { 0 };
+
+	if (g_status.asm_map_handle != 0) {
+		return 0;
+	}
+	if (apr_call(APR_SVC_ASM, 0, ASM_CMD_SHARED_MEM_MAP_REGIONS, &map_cmd, sizeof(map_cmd),
+	    ASM_CMDRSP_SHARED_MEM_MAP_REGIONS, words) != 0 || words[0] == 0) {
+		adsp_log("q6asm: SHARED_MEM_MAP_REGIONS failed");
+		return -1;
+	}
+	g_status.asm_map_handle = words[0];
+	adsp_log("q6asm: mapped DMA IOVA 0x%x:%08x -> PA 0x%llx (%u B) handle=0x%x",
+	    ADSP_DSP_IOVA_HIGH, ADSP_DMA_IOVA, (unsigned long long)ADSP_DMA_PA,
+	    ADSP_DMA_TOTAL_BYTES, g_status.asm_map_handle);
+	return 0;
+}
+
+static int
+q6_send_period_write(uint32_t idx)
+{
+	uint32_t iova = ADSP_DMA_IOVA + idx * ADSP_DMA_PERIOD_ALLOC;
+	struct {
+		uint32_t buf_addr_lsw;
+		uint32_t buf_addr_msw;
+		uint32_t mem_map_handle;
+		uint32_t avail_bytes;
+		uint32_t uid;
+		uint32_t timestamp_lsw;
+		uint32_t timestamp_msw;
+		uint32_t flags;
+	} __attribute__((packed)) wr = {
+		.buf_addr_lsw   = iova,
+		.buf_addr_msw   = ADSP_DSP_IOVA_HIGH,
+		.mem_map_handle = g_status.asm_map_handle,
+		.avail_bytes    = ADSP_PCM_PERIOD_BYTES,
+		.uid            = idx,
+		.timestamp_lsw  = 0,
+		.timestamp_msw  = 0,
+		.flags          = 0u, /* BIT(31)=0: NO_TIMESTAMP (q6asm_async_write 0xff00 -> 0) */
+	};
+
+	period_ready[idx] = 0;
+	if (apr_send_raw(APR_SVC_ASM, ASM_PORT_ID, ASM_PORT_ID,
+	    WRITE_TOKEN_FLAG | idx, ASM_DATA_CMD_WRITE_V2, &wr, sizeof(wr)) != 0) {
+		period_ready[idx] = 1;
+		return -1;
+	}
+	g_status.periods_written++;
+	return 0;
+}
+
+static bool
+fill_period_pcm(int16_t *dst_stereo, uint32_t frames)
+{
+	bool has_signal = false;
+
+	if (tone_frames_left > 0) {
+		/* Built-in stereo C5 (523.25 Hz) + E5 (659.25 Hz) test chime */
+		for (uint32_t i = 0; i < frames; i++) {
+			double env = 1.0;
+			if (tone_frames_left > 0) {
+				uint64_t done = tone_frames_total - tone_frames_left;
+				if (done < 960) {
+					env = (double)done / 960.0;
+				} else if (tone_frames_left < 2400) {
+					env = (double)tone_frames_left / 2400.0;
+				}
+				double t = (double)(tone_phase_idx++) / (double)HAKIOS_AUDIO_RATE;
+				int16_t l = (int16_t)lrint(sin(2.0 * M_PI * 523.25 * t) * 11000.0 * env);
+				int16_t r = (int16_t)lrint(sin(2.0 * M_PI * 659.25 * t) * 11000.0 * env);
+				dst_stereo[i * 2] = l;
+				dst_stereo[i * 2 + 1] = r;
+				tone_frames_left--;
+				has_signal = true;
+			} else {
+				dst_stereo[i * 2] = 0;
+				dst_stereo[i * 2 + 1] = 0;
+			}
+		}
+		g_status.frames_played += frames;
+		return has_signal;
+	}
+
+	if (g_shm == NULL) {
+		memset(dst_stereo, 0, (size_t)frames * HAKIOS_AUDIO_FRAME);
+		return false;
+	}
+
+	uint32_t w = __atomic_load_n(&g_shm->write_frames, __ATOMIC_ACQUIRE);
+	uint32_t r = __atomic_load_n(&g_shm->read_frames, __ATOMIC_RELAXED);
+	uint32_t vol = __atomic_load_n(&g_shm->volume_q16, __ATOMIC_ACQUIRE);
+	uint32_t avail = w - r;
+	uint32_t mask = HOT_AUDIO_RING_FRAMES - 1u;
+
+	if (avail > HOT_AUDIO_RING_FRAMES) {
+		r = w;
+		__atomic_store_n(&g_shm->read_frames, r, __ATOMIC_RELEASE);
+		avail = 0;
+	}
+	/* One-time 20ms (2x480) cushion on idle->active transition: prevents
+	 * 10.67ms CoreAudio vs 10.0ms ADSP phase beat underruns without dropping
+	 * mid-stream audio or short keyboard clicks. */
+	static bool shm_primed = false;
+	static bool was_playing = false;
+	uint32_t running = __atomic_load_n(&g_shm->speaker_running, __ATOMIC_ACQUIRE);
+	if (!shm_primed) {
+		if (avail >= frames * 8u || (avail > 0 && !running)) {
+			shm_primed = true;
+		} else {
+			memset(dst_stereo, 0, (size_t)frames * HAKIOS_AUDIO_FRAME);
+			was_playing = false;
+			return false;
+		}
+	}
+	if (avail == 0) {
+		shm_primed = false;
+	}
+	uint32_t take = avail < frames ? avail : frames;
+	if (take < frames) {
+		if (avail > 0 && running) {
+			g_status.underruns++;
+		}
+		shm_primed = false;
+	}
+
+	/* Apply 3.0x (+9.5 dB) makeup gain to compensate for iOS VirtualAudio DSP
+	 * headroom (~-14 dB on system sounds/ringtones/VoiceMemos) while keeping
+	 * full proportional volume control (vol == 0 remains silent). */
+	int64_t gain_q16 = (int64_t)vol;          /* s originalnym firmverom netreba zosilnenie, 3x skreslovalo */
+	for (uint32_t i = 0; i < take; i++) {
+		uint32_t idx = ((r + i) & mask) * 2u;
+		int64_t sl = ((int64_t)g_shm->pcm[idx] * gain_q16) >> 16;
+		int64_t sr = ((int64_t)g_shm->pcm[idx + 1] * gain_q16) >> 16;
+
+		if (sl > 32767) sl = 32767;
+		if (sl < -32768) sl = -32768;
+		if (sr > 32767) sr = 32767;
+		if (sr < -32768) sr = -32768;
+
+		dst_stereo[i * 2] = (int16_t)sl;
+		dst_stereo[i * 2 + 1] = (int16_t)sr;
+		if (sl > 12 || sl < -12 || sr > 12 || sr < -12) {
+			has_signal = true;
+		}
+	}
+	if (!was_playing && take > 0) {
+		uint32_t ramp = take < 32u ? take : 32u;
+		for (uint32_t i = 0; i < ramp; i++) {
+			dst_stereo[i * 2] = (int16_t)(((int32_t)dst_stereo[i * 2] * (int32_t)i) / (int32_t)ramp);
+			dst_stereo[i * 2 + 1] = (int16_t)(((int32_t)dst_stereo[i * 2 + 1] * (int32_t)i) / (int32_t)ramp);
+		}
+	}
+	if (take < frames) {
+		if (take > 0) {
+			uint32_t ramp = take < 32u ? take : 32u;
+			for (uint32_t i = 0; i < ramp; i++) {
+				uint32_t pos = take - ramp + i;
+				int32_t scale = (int32_t)(ramp - 1u - i);
+				dst_stereo[pos * 2] = (int16_t)(((int32_t)dst_stereo[pos * 2] * scale) / (int32_t)ramp);
+				dst_stereo[pos * 2 + 1] = (int16_t)(((int32_t)dst_stereo[pos * 2 + 1] * scale) / (int32_t)ramp);
+			}
+		}
+		memset(&dst_stereo[take * 2], 0, (size_t)(frames - take) * HAKIOS_AUDIO_FRAME);
+		was_playing = false;
+	} else {
+		was_playing = true;
+	}
+	if (take > 0) {
+		__atomic_store_n(&g_shm->read_frames, r + take, __ATOMIC_RELEASE);
+		g_status.frames_played += take;
+	}
+	return has_signal;
+}
+
+static int
+q6_open_media_stream(void)
+{
+	/*
+	 * Match stock RMX1931 msm_pcm_playback_prepare + adm_open (LEGACY_PCM_MODE):
+	 *   1) ASM_STREAM_CMD_OPEN_WRITE_V3: mode_flags=0, topo=0x10be4, fmt=PCM_V4(0x1320c)
+	 *   2) ADM_CMD_DEVICE_OPEN_V5: flags=0x0000 (NOT 0x0200 ULLPP!), topo=0x10314
+	 *   3) ADM_CMD_MATRIX_MAP_ROUTINGS_V5: matrix=AUDIO_RX(0), session=1 -> copp_id
+	 *   4) ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2: fmt_blk_size=24, sample_word_size=16
+	 *   5) ASM_SESSION_CMD_RUN_V2 + prime 8 x 20 ms DMA buffers
+	 */
+	struct {
+		uint16_t flags;
+		uint16_t mode_of_operation;
+		uint16_t endpoint_id_1;
+		uint16_t endpoint_id_2;
+		uint32_t topology_id;
+		uint16_t dev_num_channel;
+		uint16_t bit_width;
+		uint32_t sample_rate;
+		uint8_t  dev_channel_mapping[8];
+	} __attribute__((packed)) adm_open = {
+		.flags               = 0x0000u, /* LEGACY COPP routed through MtMx */
+		.mode_of_operation   = 1u,      /* ADM_PATH_PLAYBACK */
+		.endpoint_id_1       = AFE_PORT_ID_QUATERNARY_MI2S_RX,
+		.endpoint_id_2       = 0xffffu,
+		.topology_id         = ADM_DEFAULT_COPP_TOPOLOGY,
+		.dev_num_channel     = HAKIOS_AUDIO_CHANNELS,
+		.bit_width           = 16u,
+		.sample_rate         = HAKIOS_AUDIO_RATE,
+		.dev_channel_mapping = { 1, 2, 0, 0, 0, 0, 0, 0 },
+	};
+	struct {
+		uint32_t mode_flags;
+		uint16_t sink_endpoint_type;
+		uint16_t bits_per_sample;
+		uint32_t postproc_topo_id;
+		uint32_t dec_fmt_id;
+	} __attribute__((packed)) asm_open = {
+		.mode_flags         = 0u,
+		.sink_endpoint_type = 0u,
+		.bits_per_sample    = 16u,
+		.postproc_topo_id   = ASM_DEFAULT_POPP_TOPOLOGY,
+		.dec_fmt_id         = ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V4,
+	};
+	struct {
+		uint32_t matrix_id;
+		uint32_t num_sessions;
+		uint16_t session_id;
+		uint16_t num_copps;
+		uint16_t copp_id;
+		uint16_t reserved;
+	} __attribute__((packed)) route = {
+		.matrix_id    = 0u, /* AUDIO_RX */
+		.num_sessions = 1u,
+		.session_id   = ASM_SESSION_ID,
+		.num_copps    = 1u,
+	};
+	struct {
+		uint32_t fmt_blk_size;
+		uint16_t num_channels;
+		uint16_t bits_per_sample;
+		uint32_t sample_rate;
+		uint16_t is_signed;
+		uint16_t sample_word_size;
+		uint8_t  channel_mapping[8];
+		uint16_t endian;
+		uint16_t mode;
+	} __attribute__((packed)) fmt_v4 = {
+		.fmt_blk_size     = 24u,
+		.num_channels     = HAKIOS_AUDIO_CHANNELS,
+		.bits_per_sample  = 16u,
+		.sample_rate      = HAKIOS_AUDIO_RATE,
+		.is_signed        = 1u,
+		.sample_word_size = 16u,
+		.channel_mapping  = { 1, 2, 0, 0, 0, 0, 0, 0 },
+		.endian           = 0u,
+		.mode             = 0u,
+	};
+	struct {
+		uint32_t fmt_blk_size;
+		uint16_t num_channels;
+		uint16_t bits_per_sample;
+		uint32_t sample_rate;
+		uint16_t is_signed;
+		uint16_t sample_word_size;
+		uint8_t  channel_mapping[8];
+	} __attribute__((packed)) fmt_v2 = {
+		.fmt_blk_size     = 20u,
+		.num_channels     = HAKIOS_AUDIO_CHANNELS,
+		.bits_per_sample  = 16u,
+		.sample_rate      = HAKIOS_AUDIO_RATE,
+		.is_signed        = 1u,
+		.sample_word_size = 16u,
+		.channel_mapping  = { 1, 2, 0, 0, 0, 0, 0, 0 },
+	};
+	struct {
+		uint32_t flags;
+		uint32_t time_lsw;
+		uint32_t time_msw;
+	} __attribute__((packed)) run_cmd = { 0, 0, 0 };
+	uint32_t words[4] = { 0 };
+	bool use_pcm_v4 = true;
+
+	if (g_status.asm_stream_up) {
+		return 0;
+	}
+	if (q6asm_map_dma_pool() != 0) {
+		return -1;
+	}
+
+	if (apr_call(APR_SVC_ASM, ASM_PORT_ID, ASM_STREAM_CMD_OPEN_WRITE_V3,
+	    &asm_open, sizeof(asm_open), 0, NULL) != 0) {
+		use_pcm_v4 = false;
+		asm_open.dec_fmt_id = ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2;
+		if (apr_call(APR_SVC_ASM, ASM_PORT_ID, ASM_STREAM_CMD_OPEN_WRITE_V3,
+		    &asm_open, sizeof(asm_open), 0, NULL) != 0) {
+			adsp_log("q6asm: ASM_STREAM_CMD_OPEN_WRITE_V3 failed");
+			return -1;
+		}
+	}
+
+	if (apr_call(APR_SVC_ADM, AFE_PORT_ID_QUATERNARY_MI2S_RX, ADM_CMD_DEVICE_OPEN_V5,
+	    &adm_open, sizeof(adm_open), ADM_CMDRSP_DEVICE_OPEN_V5, words) != 0 || words[0] != 0) {
+		adm_open.topology_id = ADM_TOPOLOGY_NONE;
+		memset(words, 0, sizeof(words));
+		if (apr_call(APR_SVC_ADM, AFE_PORT_ID_QUATERNARY_MI2S_RX, ADM_CMD_DEVICE_OPEN_V5,
+		    &adm_open, sizeof(adm_open), ADM_CMDRSP_DEVICE_OPEN_V5, words) != 0 || words[0] != 0) {
+			adsp_log("q6adm: ADM_CMD_DEVICE_OPEN_V5 failed status=0x%x", words[0]);
+			(void)apr_call(APR_SVC_ASM, ASM_PORT_ID, ASM_STREAM_CMD_CLOSE, NULL, 0, 0, NULL);
+			return -1;
+		}
+	}
+	g_status.adm_copp_id = (int)(words[1] & 0xffffu);
+	g_status.adm_copp_up = true;
+	adsp_log("q6adm: opened COPP %d on 0x1006 (flags=0x%x topo=0x%x)",
+	    g_status.adm_copp_id, adm_open.flags, adm_open.topology_id);
+
+	route.copp_id = (uint16_t)g_status.adm_copp_id;
+	if (apr_call(APR_SVC_ADM, 0, ADM_CMD_MATRIX_MAP_ROUTINGS_V5,
+	    &route, sizeof(route), 0, NULL) != 0) {
+		adsp_log("q6adm: ADM_CMD_MATRIX_MAP_ROUTINGS_V5 failed");
+		return -1;
+	}
+
+	if (use_pcm_v4) {
+		if (apr_call(APR_SVC_ASM, ASM_PORT_ID, ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2,
+		    &fmt_v4, sizeof(fmt_v4), 0, NULL) != 0) {
+			adsp_log("q6asm: MEDIA_FMT_UPDATE_V2 (v4) failed");
+			return -1;
+		}
+	} else {
+		if (apr_call(APR_SVC_ASM, ASM_PORT_ID, ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2,
+		    &fmt_v2, sizeof(fmt_v2), 0, NULL) != 0) {
+			adsp_log("q6asm: MEDIA_FMT_UPDATE_V2 (v2) failed");
+			return -1;
+		}
+	}
+
+	if (apr_call(APR_SVC_ASM, ASM_PORT_ID, ASM_SESSION_CMD_RUN_V2,
+	    &run_cmd, sizeof(run_cmd), 0, NULL) != 0) {
+		adsp_log("q6asm: ASM_SESSION_CMD_RUN_V2 failed");
+		return -1;
+	}
+
+	/* Prime all 8 x 20 ms DMA buffers */
+	static const int16_t silence[ADSP_PCM_PERIOD_FRAMES * HAKIOS_AUDIO_CHANNELS];
+	for (uint32_t p = 0; p < ADSP_DMA_PERIODS; p++) {
+		uint64_t pa = ADSP_DMA_PA + (uint64_t)p * ADSP_DMA_PERIOD_ALLOC;
+		(void)pm_wr(pa, silence, ADSP_PCM_PERIOD_BYTES);
+		(void)q6_send_period_write(p);
+	}
+
+	g_status.asm_stream_up = true;
+	snprintf(g_status.state, sizeof(g_status.state), "streaming");
+	adsp_log("q6asm: stereo 48kHz stream running (copp=%d fmt=0x%x, 8x20ms DMA primed)",
+	    g_status.adm_copp_id, asm_open.dec_fmt_id);
+	adsp_status_write();
+	return 0;
+}
+
+static void
+q6_close_media_stream(void)
+{
+	if (g_status.asm_stream_up) {
+		(void)apr_call(APR_SVC_ASM, ASM_PORT_ID, ASM_SESSION_CMD_PAUSE, NULL, 0, 0, NULL);
+		(void)apr_call(APR_SVC_ASM, ASM_PORT_ID, ASM_STREAM_CMD_CLOSE, NULL, 0, 0, NULL);
+		g_status.asm_stream_up = false;
+	}
+	if (g_status.adm_copp_up) {
+		(void)apr_call_ex(APR_SVC_ADM, AFE_PORT_ID_QUATERNARY_MI2S_RX,
+		    (uint16_t)g_status.adm_copp_id, ADM_CMD_DEVICE_CLOSE_V5,
+		    NULL, 0, 0, NULL, NULL, 2000);
+		g_status.adm_copp_up = false;
+	}
+}
+
+/* ============================================================================
+ * 3. Cellular Voice Call Audio (MVM 0x09 + CVS 0x0A + CVP 0x0B)
+ * ============================================================================ */
+
+static bool
+detect_voice_call_wanted(bool *out_speakerphone)
+{
+	bool spk = false;
+	bool active = false;
+
+	/*
+	 * Note: MobilePhone.app / audiomxd touches HotAudio's Baseband Voice IO
+	 * stream even while idle on the keypad, so NEVER trigger Q6Voice off
+	 * g_shm->baseband_voice_io alone. Gate strictly on cellulard's atomic
+	 * /tmp/hot-voice-call.state ('HTVC' struct or JSON control override).
+	 */
+	if (g_shm != NULL &&
+	    __atomic_load_n(&g_shm->speaker_running, __ATOMIC_ACQUIRE) != 0) {
+		spk = true;
+	}
+
+	int fd = open(VOICE_CALL_STATE_PATH, O_RDONLY | O_CLOEXEC);
+	if (fd >= 0) {
+		char buf[256];
+		ssize_t n = read(fd, buf, sizeof(buf) - 1);
+		close(fd);
+		if (n >= 16) {
+			uint32_t magic = 0, v_active = 0, v_mode = 0;
+			memcpy(&magic, buf, 4);
+			memcpy(&v_active, buf + 4, 4);
+			memcpy(&v_mode, buf + 12, 4);
+			if (magic == 0x48545643u /* 'HTVC' from cellulard */) {
+				active = (v_active != 0);
+				g_last_voice_mode = v_mode;
+				if (v_mode == 1u) {
+					spk = true;
+				}
+				n = 0;
+			}
+		}
+		if (n > 0) {
+			buf[n] = '\0';
+			if (strstr(buf, "\"speaker\":true") != NULL ||
+			    strstr(buf, "\"speaker\":1") != NULL ||
+			    strstr(buf, "speakerphone") != NULL) {
+				spk = true;
+			}
+			if (strstr(buf, "\"active\":true") != NULL ||
+			    strstr(buf, "\"active\":1") != NULL ||
+			    strstr(buf, "\"voice_active\":true") != NULL ||
+			    buf[0] == '1' || strncmp(buf, "active", 6) == 0 ||
+			    strncmp(buf, "connected", 9) == 0) {
+				active = true;
+			}
+		}
+	}
+
+	*out_speakerphone = spk;
+	return active;
+}
+
+static void
+cvp_send_v2_v3_media_info(uint16_t src_port, uint16_t cvp_h, uint16_t tx_port, uint16_t rx_port, uint16_t ec_ref_port)
+{
+	/*
+	 * Exact SM8150 CVD v2.3/2.4 vocproc channel & endpoint media setup
+	 * (verified from stock RMX1931 0x10ee11c, 0x10edc48, and 0x10e6030):
+	 *   1) SET_PARAM_V2 (0x1133d) on module 0x1316e: TX(0x1328f), RX(0x1328e), EC_REF(0x13290)
+	 *      (payload = 16B set_param_v2 + 12B param_data_v2 + 40B ch_info = 68B)
+	 *   2) SET_PARAM_V3 (0x13245) on module 0x1316e: TX(0x13254), RX(0x13253)
+	 *      (payload = 16B set_param_v3 + 16B param_data_v3 + 44B ep_fmt = 76B)
+	 *   3) TOPOLOGY_COMMIT (0x13198, 0B payload)
+	 */
+	struct {
+		uint32_t mem_handle;
+		uint32_t mem_addr_lsw;
+		uint32_t mem_addr_msw;
+		uint32_t mem_size;
+		uint32_t module_id;
+		uint32_t param_id;
+		uint16_t param_size;
+		uint16_t reserved;
+		uint32_t num_channels;
+		uint32_t bits_per_sample;
+		uint8_t  ch_map[32];
+	} __attribute__((packed)) ch_info;
+
+	memset(&ch_info, 0, sizeof(ch_info));
+	ch_info.mem_size = 12u + 40u;
+	ch_info.module_id = VSS_MODULE_CVD_GENERIC;
+	ch_info.param_size = 40u;
+
+	/* TX: 1 ch mono FC (3), 16-bit */
+	ch_info.param_id = VSS_PARAM_VOCPROC_TX_CHANNEL_INFO;
+	ch_info.num_channels = 1u;
+	ch_info.bits_per_sample = 16u;
+	ch_info.ch_map[0] = 3u;
+	(void)apr_call_ex(APR_SVC_ADSP_CVP, src_port, cvp_h, VSS_ICOMMON_CMD_SET_PARAM_V2,
+	    &ch_info, sizeof(ch_info), 0, NULL, NULL, 500);
+
+	/* RX: 2 ch stereo FL/FR (1, 2), 16-bit */
+	memset(ch_info.ch_map, 0, sizeof(ch_info.ch_map));
+	ch_info.param_id = VSS_PARAM_VOCPROC_RX_CHANNEL_INFO;
+	ch_info.num_channels = 2u;
+	ch_info.bits_per_sample = 16u;
+	ch_info.ch_map[0] = 1u;
+	ch_info.ch_map[1] = 2u;
+	(void)apr_call_ex(APR_SVC_ADSP_CVP, src_port, cvp_h, VSS_ICOMMON_CMD_SET_PARAM_V2,
+	    &ch_info, sizeof(ch_info), 0, NULL, NULL, 500);
+
+	/* EC_REF: 2 ch stereo FL/FR when external EC ref port is bound, else disabled */
+	memset(ch_info.ch_map, 0, sizeof(ch_info.ch_map));
+	ch_info.param_id = VSS_PARAM_VOCPROC_EC_REF_CHANNEL_INFO;
+	if (ec_ref_port != 0xffffu) {
+		ch_info.num_channels = 2u;
+		ch_info.bits_per_sample = 16u;
+		ch_info.ch_map[0] = 1u;
+		ch_info.ch_map[1] = 2u;
+	} else {
+		ch_info.num_channels = 0u;
+		ch_info.bits_per_sample = 0u;
+	}
+	(void)apr_call_ex(APR_SVC_ADSP_CVP, src_port, cvp_h, VSS_ICOMMON_CMD_SET_PARAM_V2,
+	    &ch_info, sizeof(ch_info), 0, NULL, NULL, 500);
+
+	struct {
+		uint32_t mem_handle;
+		uint32_t mem_addr_lsw;
+		uint32_t mem_addr_msw;
+		uint32_t mem_size;
+		uint32_t module_id;
+		uint16_t instance_id;
+		uint16_t reserved0;
+		uint32_t param_id;
+		uint32_t param_size;
+		uint32_t port_id;
+		uint16_t num_channels;
+		uint16_t bits_per_sample;
+		uint32_t sample_rate;
+		uint8_t  ch_map[32];
+	} __attribute__((packed)) ep_fmt;
+
+	memset(&ep_fmt, 0, sizeof(ep_fmt));
+	ep_fmt.mem_size = 16u + 44u;
+	ep_fmt.module_id = VSS_MODULE_CVD_GENERIC;
+	ep_fmt.param_size = 44u;
+	ep_fmt.bits_per_sample = 16u;
+	ep_fmt.sample_rate = HAKIOS_AUDIO_RATE;
+
+	/* TX endpoint media format */
+	ep_fmt.param_id = VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO;
+	ep_fmt.port_id = tx_port;
+	ep_fmt.num_channels = 1u;
+	ep_fmt.ch_map[0] = 3u;
+	(void)apr_call_ex(APR_SVC_ADSP_CVP, src_port, cvp_h, VSS_ICOMMON_CMD_SET_PARAM_V3,
+	    &ep_fmt, sizeof(ep_fmt), 0, NULL, NULL, 500);
+
+	/* RX endpoint media format */
+	memset(ep_fmt.ch_map, 0, sizeof(ep_fmt.ch_map));
+	ep_fmt.param_id = VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO;
+	ep_fmt.port_id = rx_port;
+	ep_fmt.num_channels = 2u;
+	ep_fmt.ch_map[0] = 1u;
+	ep_fmt.ch_map[1] = 2u;
+	(void)apr_call_ex(APR_SVC_ADSP_CVP, src_port, cvp_h, VSS_ICOMMON_CMD_SET_PARAM_V3,
+	    &ep_fmt, sizeof(ep_fmt), 0, NULL, NULL, 500);
+
+	(void)apr_call_ex(APR_SVC_ADSP_CVP, src_port, cvp_h, VSS_IVOCPROC_CMD_TOPOLOGY_COMMIT,
+	    NULL, 0, 0, NULL, NULL, 500);
+}
+
+static int
+q6_voice_start(bool speakerphone)
+{
+	static const struct {
+		uint16_t    src_port;
+		const char *name;
+	} voice_sessions_cs[] = {
+		{ 0u, "default modem voice" },
+		{ 2u, "default volte voice" },
+		{ 3u, "10DC1000" },
+	}, voice_sessions_volte[] = {
+		{ 1u, "11C05000" },
+		{ 2u, "default volte voice" },
+		{ 3u, "10DC1000" },
+	};
+	const bool is_volte = (g_last_voice_mode == 4u || g_last_voice_mode == 6u);
+	const typeof(voice_sessions_cs[0]) *voice_sessions = is_volte ? voice_sessions_volte : voice_sessions_cs;
+	char session_name[20];
+	uint16_t s_port = 0u;
+	struct {
+		uint8_t enable;
+	} __attribute__((packed)) dual = { .enable = 1u };
+	struct {
+		uint16_t direction;
+		uint16_t tx_port_id;
+		uint32_t tx_topology_id;
+		uint16_t rx_port_id;
+		uint32_t rx_topology_id;
+		uint32_t profile_id;
+		uint32_t vocproc_mode;
+		uint16_t ec_ref_port_id;
+		char     name[20];
+	} __attribute__((packed)) cvp_create;
+	struct {
+		uint16_t handle;
+		uint16_t pad;
+	} __attribute__((packed)) attach;
+	struct {
+		uint16_t direction;
+		uint16_t mute_flag;
+		uint16_t ramp_ms;
+		uint16_t pad;
+	} __attribute__((packed)) unmute = { .direction = 0u, .mute_flag = 0u, .ramp_ms = 20u };
+	uint16_t mvm_h = 0, cvs_h = 0, cvp_h = 0;
+
+	adsp_log("q6voice: starting cellular voice session (speakerphone=%d)", speakerphone ? 1 : 0);
+
+	/* Pause/close ASM+ADM media route while keeping QUAT_MI2S_RX 0x1006 running */
+	q6_close_media_stream();
+
+	/* Use live WCD9340 SLIMBUS_0_TX (0x4001) for VoLTE uplink TX if up; fallback to QUAT_MI2S_TX */
+	if (afe_slim_tx_running) {
+		voice_tx_port = AFE_PORT_ID_SLIMBUS_0_TX;
+	} else if (q6afe_start_i2s_port(AFE_PORT_ID_QUATERNARY_MI2S_TX, AFE_PORT_I2S_SD0, 0) == 0) {
+		afe_tx_running = true;
+		voice_tx_port = AFE_PORT_ID_QUATERNARY_MI2S_TX;
+	} else {
+		voice_tx_port = AFE_PORT_ID_PSEUDOPORT_01;
+	}
+
+	memset(session_name, 0, sizeof(session_name));
+	for (size_t i = 0; i < 3u; i++) {
+		memset(session_name, 0, sizeof(session_name));
+		strncpy(session_name, voice_sessions[i].name, sizeof(session_name) - 1);
+		s_port = voice_sessions[i].src_port;
+		mvm_h = 0;
+		if (apr_call_ex(APR_SVC_ADSP_MVM, s_port, 0, VSS_IMVM_CMD_CREATE_PASSIVE_CTL_SESSION,
+		    session_name, sizeof(session_name), 0, &mvm_h, NULL, 1500) == 0 && mvm_h != 0) {
+			voice_src_port = s_port;
+			adsp_log("q6voice: MVM session '%s' opened (src_port=%u mvm=0x%x)",
+			    session_name, s_port, mvm_h);
+			break;
+		}
+	}
+	if (mvm_h == 0) {
+		adsp_log("q6voice: MVM CREATE_PASSIVE_CONTROL_SESSION failed");
+		goto fail;
+	}
+	if (apr_call_ex(APR_SVC_ADSP_CVS, s_port, 0, VSS_ISTREAM_CMD_CREATE_PASSIVE_CTL_SESS,
+	    session_name, sizeof(session_name), 0, &cvs_h, NULL, 1500) != 0 || cvs_h == 0) {
+		adsp_log("q6voice: CVS CREATE_PASSIVE_CONTROL_SESSION failed");
+		goto fail;
+	}
+	(void)apr_call_ex(APR_SVC_ADSP_MVM, s_port, mvm_h, VSS_IMVM_CMD_SET_POLICY_DUAL_CONTROL,
+	    &dual, sizeof(dual), 0, NULL, NULL, 1000);
+
+	{
+		static const struct {
+			uint32_t tx_topo;
+			uint32_t rx_topo;
+			uint16_t ec_ref;
+		} cvp_tries[] = {
+			{ VSS_IVOCPROC_TOPOLOGY_ID_NONE,       VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT, 0xffffu },
+			{ VSS_IVOCPROC_TOPOLOGY_ID_NONE,       VSS_IVOCPROC_TOPOLOGY_ID_NONE,       0xffffu },
+		};
+		for (size_t i = 0; i < sizeof(cvp_tries) / sizeof(cvp_tries[0]); i++) {
+			memset(&cvp_create, 0, sizeof(cvp_create));
+			cvp_create.direction = 2u; /* RX_TX */
+			cvp_create.tx_port_id = voice_tx_port;
+			cvp_create.tx_topology_id = cvp_tries[i].tx_topo;
+			cvp_create.rx_port_id = AFE_PORT_ID_QUATERNARY_MI2S_RX;
+			cvp_create.rx_topology_id = cvp_tries[i].rx_topo;
+			cvp_create.profile_id = VSS_NETWORK_ID_DEFAULT;
+			cvp_create.vocproc_mode = VSS_IVOCPROC_VOCPROC_MODE_EC_INT_MIXING;
+			cvp_create.ec_ref_port_id = cvp_tries[i].ec_ref;
+			if ((apr_call_ex(APR_SVC_ADSP_CVP, s_port, 0, VSS_IVOCPROC_CMD_CREATE_FULL_CTL_V3,
+			        &cvp_create, sizeof(cvp_create), 0, &cvp_h, NULL, 1500) == 0 && cvp_h != 0) ||
+			    (apr_call_ex(APR_SVC_ADSP_CVP, s_port, 0, VSS_IVOCPROC_CMD_CREATE_FULL_CTL_V2,
+			        &cvp_create, sizeof(cvp_create), 0, &cvp_h, NULL, 1500) == 0 && cvp_h != 0)) {
+				adsp_log("q6voice: CVP created (cvp=0x%x tx_topo=0x%x rx_topo=0x%x ec_ref=0x%x)",
+				    cvp_h, cvp_tries[i].tx_topo, cvp_tries[i].rx_topo, cvp_tries[i].ec_ref);
+				cvp_send_v2_v3_media_info(s_port, cvp_h, voice_tx_port,
+				    AFE_PORT_ID_QUATERNARY_MI2S_RX, cvp_tries[i].ec_ref);
+				break;
+			}
+		}
+		if (cvp_h == 0) {
+			adsp_log("q6voice: CVP CREATE_FULL_CONTROL_SESSION failed");
+			goto fail;
+		}
+	}
+
+	if (apr_call_ex(APR_SVC_ADSP_CVP, s_port, cvp_h, VSS_IVOCPROC_CMD_ENABLE,
+	    NULL, 0, 0, NULL, NULL, 1500) != 0) {
+		adsp_log("q6voice: CVP ENABLE failed");
+		goto fail;
+	}
+
+	memset(&attach, 0, sizeof(attach));
+	attach.handle = cvp_h;
+	if (apr_call_ex(APR_SVC_ADSP_MVM, s_port, mvm_h, VSS_IMVM_CMD_ATTACH_VOCPROC,
+	    &attach, 2u, 0, NULL, NULL, 1500) != 0) {
+		adsp_log("q6voice: MVM ATTACH_VOCPROC failed");
+		goto fail;
+	}
+
+	/* Unmute TX (0) on CVS and RX (1) on CVP */
+	(void)apr_call_ex(APR_SVC_ADSP_CVS, s_port, cvs_h, VSS_IVOLUME_CMD_MUTE_V2,
+	    &unmute, 6u, 0, NULL, NULL, 800);
+	unmute.direction = 1u;
+	(void)apr_call_ex(APR_SVC_ADSP_CVP, s_port, cvp_h, VSS_IVOLUME_CMD_MUTE_V2,
+	    &unmute, 6u, 0, NULL, NULL, 800);
+
+	{
+		int start_rc = apr_call_ex(APR_SVC_ADSP_MVM, s_port, mvm_h,
+		    VSS_IMVM_CMD_START_VOICE, NULL, 0, 0, NULL, NULL, 1500);
+		if (start_rc != 0) {
+			adsp_log("q6voice: MVM START_VOICE rc=%d (awaiting MPSS dual-control vote)",
+			    start_rc);
+		}
+	}
+
+	g_status.mvm_handle = mvm_h;
+	g_status.cvs_handle = cvs_h;
+	g_status.cvp_handle = cvp_h;
+	g_status.voice_active = true;
+	g_status.voice_speakerphone = speakerphone;
+	snprintf(g_status.state, sizeof(g_status.state), "voice_call");
+	(void)max98927_set_voice_mode(true, speakerphone);
+	adsp_log("q6voice: active (mvm=0x%x cvs=0x%x cvp=0x%x)", mvm_h, cvs_h, cvp_h);
+	adsp_status_write();
+	return 0;
+
+fail:
+	if (cvp_h != 0) {
+		(void)apr_call_ex(APR_SVC_ADSP_CVP, s_port, cvp_h, APR_CMD_DESTROY_SESSION, NULL, 0, 0, NULL, NULL, 500);
+	}
+	if (cvs_h != 0) {
+		(void)apr_call_ex(APR_SVC_ADSP_CVS, s_port, cvs_h, APR_CMD_DESTROY_SESSION, NULL, 0, 0, NULL, NULL, 500);
+	}
+	if (mvm_h != 0) {
+		(void)apr_call_ex(APR_SVC_ADSP_MVM, s_port, mvm_h, APR_CMD_DESTROY_SESSION, NULL, 0, 0, NULL, NULL, 500);
+	}
+	if (afe_tx_running) {
+		q6afe_stop_port(AFE_PORT_ID_QUATERNARY_MI2S_TX);
+		afe_tx_running = false;
+	}
+	(void)q6_open_media_stream();
+	return -1;
+}
+
+static void
+q6_voice_stop(void)
+{
+	struct {
+		uint16_t handle;
+	} __attribute__((packed)) detach = { .handle = g_status.cvp_handle };
+
+	if (!g_status.voice_active) {
+		return;
+	}
+	adsp_log("q6voice: stopping cellular voice session");
+
+	if (g_status.mvm_handle != 0) {
+		(void)apr_call_ex(APR_SVC_ADSP_MVM, voice_src_port, g_status.mvm_handle,
+		    VSS_IMVM_CMD_STOP_VOICE, NULL, 0, 0, NULL, NULL, 1000);
+		if (g_status.cvp_handle != 0) {
+			(void)apr_call_ex(APR_SVC_ADSP_MVM, voice_src_port, g_status.mvm_handle,
+			    VSS_IMVM_CMD_DETACH_VOCPROC, &detach, sizeof(detach), 0, NULL, NULL, 1000);
+		}
+	}
+	if (g_status.cvp_handle != 0) {
+		(void)apr_call_ex(APR_SVC_ADSP_CVP, voice_src_port, g_status.cvp_handle,
+		    VSS_IVOCPROC_CMD_DISABLE, NULL, 0, 0, NULL, NULL, 800);
+		(void)apr_call_ex(APR_SVC_ADSP_CVP, voice_src_port, g_status.cvp_handle,
+		    APR_CMD_DESTROY_SESSION, NULL, 0, 0, NULL, NULL, 800);
+	}
+	if (g_status.cvs_handle != 0) {
+		(void)apr_call_ex(APR_SVC_ADSP_CVS, voice_src_port, g_status.cvs_handle,
+		    APR_CMD_DESTROY_SESSION, NULL, 0, 0, NULL, NULL, 800);
+	}
+	if (g_status.mvm_handle != 0) {
+		(void)apr_call_ex(APR_SVC_ADSP_MVM, voice_src_port, g_status.mvm_handle,
+		    APR_CMD_DESTROY_SESSION, NULL, 0, 0, NULL, NULL, 800);
+	}
+	if (afe_tx_running) {
+		q6afe_stop_port(AFE_PORT_ID_QUATERNARY_MI2S_TX);
+		afe_tx_running = false;
+	}
+
+	g_status.mvm_handle = 0;
+	g_status.cvs_handle = 0;
+	g_status.cvp_handle = 0;
+	g_status.voice_active = false;
+	g_status.voice_speakerphone = false;
+
+	(void)max98927_set_voice_mode(false, false);
+	(void)max98927_set_enable(false);
+	(void)q6_open_media_stream();
+	adsp_status_write();
+}
+
+/* ============================================================================
+ * 4. Top-level Bringup, Real-Time Tick & Teardown
+ * ============================================================================ */
+
+int
+adsp_q6_bringup_playback(void)
+{
+	/*
+	 * Configure apps_smmu (SID 0x1b21 mask 0x0f -> audio DMA in 0xC0000000 via
+	 * IOVA 0x1:C0000000). RMX1931's adsp.mdt runs all Elite/AVS audio services
+	 * monolithically inside Root PD (pd=0); do NOT spawn "audiopd" over FastRPC!
+	 */
+	if (adsp_smmu_setup() != 0) {
+		snprintf(g_status.last_error, sizeof(g_status.last_error), "apps_smmu 0x1b21 setup failed");
+		return -1;
+	}
+	adsp_status_write();
+
+	if (q6core_wait_ready(15000) != 0) {
+		snprintf(g_status.last_error, sizeof(g_status.last_error), "Q6Core AVCS not ready");
+		return -1;
+	}
+	g_status.audiopd_spawned = true;
+	adsp_status_write();
+	tlmm_setup_quat_mi2s();
+
+	{
+		int clk_rc = -1;
+		for (int attempt = 0; attempt < 8 && !g_stop_requested; attempt++) {
+			clk_rc = q6afe_set_quad_mi2s_clk(1536000u);
+			if (clk_rc == 0) {
+				break;
+			}
+			(void)adsp_glink_poll(300);
+		}
+		if (clk_rc != 0) {
+			adsp_log("q6afe: warning: QUAD_MI2S_IBIT clock set returned error, continuing");
+		}
+	}
+	if (q6afe_start_i2s_port(AFE_PORT_ID_QUATERNARY_MI2S_RX, AFE_PORT_I2S_SD0, 1) != 0) {
+		snprintf(g_status.last_error, sizeof(g_status.last_error), "Q6AFE 0x1006 start failed");
+		return -1;
+	}
+	g_status.afe_quat_rx_up = true;
+	adsp_status_write();
+
+	/* Initialize MAX98937L@0x39 & MAX98937R@0x3a while I2S BCLK/WS are live */
+	if (max98927_init_stereo() != 0) {
+		adsp_log("max98937: warning: neither 0x39 nor 0x3a responded to probe");
+	}
+	adsp_status_write();
+
+	if (q6_open_media_stream() != 0) {
+		snprintf(g_status.last_error, sizeof(g_status.last_error), "Q6ADM/Q6ASM stream open failed");
+		return -1;
+	}
+	adsp_smmu_check_fault("post-stream-open");
+	last_nonsilent_ms = 0;
+	return 0;
+}
+
+void
+adsp_q6_play_tone_Start(unsigned duration_ms)
+{
+	tone_frames_total = ((uint64_t)duration_ms * HAKIOS_AUDIO_RATE) / 1000ULL;
+	tone_frames_left = tone_frames_total;
+	tone_phase_idx = 0;
+}
+
+bool
+adsp_q6_tone_active(void)
+{
+	return tone_frames_left > 0;
+}
+
+void
+adsp_q6_tick(void)
+{
+	uint64_t cur = now_ms();
+
+	if (cur - last_voice_poll_ms >= 100ULL) {
+		bool want_spk = false;
+		bool want_voice = detect_voice_call_wanted(&want_spk);
+		last_voice_poll_ms = cur;
+
+		if (want_voice && !g_status.voice_active) {
+			if (cur >= voice_retry_after_ms) {
+				if (q6_voice_start(want_spk) != 0) {
+					voice_retry_after_ms = now_ms() + 2500ULL;
+				} else {
+					voice_retry_after_ms = 0;
+				}
+			}
+		} else if (!want_voice && g_status.voice_active) {
+			voice_retry_after_ms = 0;
+			q6_voice_stop();
+		} else if (want_voice && g_status.voice_active &&
+		    want_spk != g_status.voice_speakerphone) {
+			g_status.voice_speakerphone = want_spk;
+			(void)max98927_set_voice_mode(true, want_spk);
+			adsp_status_write();
+		}
+	}
+
+	if (g_status.voice_active || !g_status.asm_stream_up) {
+		return;
+	}
+
+	int16_t pcm_buf[ADSP_PCM_PERIOD_FRAMES * HAKIOS_AUDIO_CHANNELS];
+	static uint32_t next;	/* obdobia plnit v poradi, v akom ich DSP prehrava, inak sa po meskani poprehadzuju */
+	for (uint32_t n = 0; n < ADSP_DMA_PERIODS && period_ready[next]; n++) {
+		uint32_t p = next;
+		next = (next + 1) % ADSP_DMA_PERIODS;
+		bool signal = fill_period_pcm(pcm_buf, ADSP_PCM_PERIOD_FRAMES);
+		uint64_t pa = ADSP_DMA_PA + (uint64_t)p * ADSP_DMA_PERIOD_ALLOC;
+		(void)pm_wr(pa, pcm_buf, ADSP_PCM_PERIOD_BYTES);
+		(void)q6_send_period_write(p);
+
+		if (signal) {
+			last_nonsilent_ms = cur;
+			if (!g_status.amp_enabled) {
+				(void)max98927_set_enable(true);
+			}
+		}
+	}
+
+	if (g_status.amp_enabled && last_nonsilent_ms != 0 &&
+	    cur - last_nonsilent_ms > AMP_SILENCE_SHUTOFF_MS) {
+		(void)max98927_set_enable(false);
+	}
+}
+
+void
+adsp_q6_teardown(void)
+{
+	(void)max98927_set_enable(false);
+	if (g_status.voice_active) {
+		q6_voice_stop();
+	}
+	q6_close_media_stream();
+	if (g_status.asm_map_handle != 0) {
+		uint32_t h = g_status.asm_map_handle;
+		(void)apr_call(APR_SVC_ASM, 0, ASM_CMD_SHARED_MEM_UNMAP_REGIONS,
+		    &h, sizeof(h), 0, NULL);
+		g_status.asm_map_handle = 0;
+	}
+	if (g_status.afe_quat_rx_up) {
+		q6afe_stop_port(AFE_PORT_ID_QUATERNARY_MI2S_RX);
+		(void)q6afe_set_quad_mi2s_clk(0);
+		g_status.afe_quat_rx_up = false;
+	}
+}

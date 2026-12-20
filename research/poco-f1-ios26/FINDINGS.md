@@ -285,3 +285,16 @@ Fix: `push-inline-sampler.patch` (same directory). Tested on device as a one-ins
 - Cause: CoreAnimation detaches some layers to hardware overlay planes, which this display port does not have, so they show black.
 - Fix: CA_DISABLE_DETACHED=1 for backboardd (/private/var/tmp/bgmtl-bb.env), then reboot.
 - Verified on the phone: Maps renders and pans; MercuryPoster space.dynamic renders.
+
+## 2026-12-20: sound on the bottom speakers
+Sources in `audio/`. No firmware is included (`tasfw.h`, the TAS2560 register table taken from the vendor driver, is left out).
+- Path: audio DSP booted from userland (`adsp_hw.c`, needs kernel patches 1134/1135 on `ios26-audio`, boot-arg `sweetpmem=1`), GLINK/APR (`adsp_glink.c`, `adsp_q6.c`), CoreAudio HAL plug-in (`audio_plugin.c`).
+- Stutter cause 1: the HAL declared its clock algorithm as `'raw '` instead of `'raww'`, so CoreAudio assumed 500 ticks per frame and converged slowly (38.4k instead of 48.1k samples/s). Timestamp period lowered to 4096.
+- Stutter cause 2: every child of the dropbear launchd job ran at priority 4 (a 5 ms usleep took about 38 ms). `ProcessType=Interactive` on that job fixes it.
+- TAS2560 (0x4d): register 0x14 low bits must be 0 for 16-bit (`tasfull.c`). The earpiece is still silent; muting the TAS2559 did not silence the bottom speakers, so the amp/speaker mapping may be the other way round. Open.
+- Microphone: not working, probably needs the RPMh clock `lnbclka2` in the kernel. Open.
+
+## 2026-12-20: speed
+- While swiping: display about 23/s, app 33/s, GPU 19-39 % busy, backboardd about 75 % CPU.
+- The A55 cluster was capped at 902 MHz by boot-args; `sweetcpufreq_little_max=100` removes the cap but did not cure the stutter.
+- Next test: `sweetfb_direct=1` (was missing, so the direct scanout path was off). Result not known yet.

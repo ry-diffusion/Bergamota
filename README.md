@@ -11,18 +11,20 @@ The phone boots the iOS 26.6.2 userland identifying itself as an iPhone 11 (`iPh
 > [!WARNING]
 > Not a usable phone. Installing it **erases Android's user data**, Apple's security model is mostly switched off, and there is root SSH access. Do not put passwords or personal data on it, including your Apple Account.
 
-## What works (tested on the phone, 19 Dec 2026)
+## What works (tested on the phone, 20 Dec 2026)
 
 | Area | State |
 | --- | --- |
 | Boot, home screen, apps, icons, widgets | works; occasional freezes, and boot takes several minutes |
-| GPU | Adreno 630 through Mesa; visual glitches and uneven frame rate remain |
+| GPU | Adreno 630 through Mesa; visual glitches remain, about 10-25 FPS while swiping |
 | Wi-Fi | connects; does not rejoin by itself after a reboot |
 | Location, Weather app | works, loads slowly |
 | Battery, charging | works |
 | Brightness | Settings only; the Control Center slider does not work |
 | Bluetooth | not working, service disabled for now |
-| Sound, cellular / SIM, camera, sensors | not working |
+| Sound | the two bottom speakers play iOS sounds without stutter (`ios26-audio` kernel); it has to be started from the PC after every boot |
+| Earpiece speaker, microphone | not working |
+| Cellular / SIM, camera, sensors | not working |
 | Storage screen | shows wrong numbers |
 | Apple Account / iCloud sign-in | fails |
 
@@ -31,7 +33,8 @@ The phone boots the iOS 26.6.2 userland identifying itself as an iPhone 11 (`iPh
 | Branch | Contents |
 | --- | --- |
 | `ios26` | iOS 26 kernel patches (`xnu/patches-12377`), built by GitHub Actions |
-| `findings` | notes from the bring-up |
+| `ios26-audio` | `ios26` plus the kernel patch for the audio DSP |
+| `findings` | notes from the bring-up and the userland audio sources (`research/poco-f1-ios26/`) |
 | `develop` | base inherited from Bergamota (iOS 18, `xnu/patches-11215`) |
 
 The folders, tool names (Enxerto boot loader, Renegade patcher, Heartwood kernel) and most of the build instructions come from Bergamota and are kept under their original names. See [Bergamota's README](https://github.com/ry-diffusion/Bergamota#readme) for them; they describe iOS 18 and may not match iOS 26.
