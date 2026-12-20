@@ -1,0 +1,27 @@
+From: Bergamota
+Subject: gpu: wallpaper poster extensions get one GPU submission in flight
+
+--- a/iokit/Kernel/arm/SweetAdreno.cpp
++++ b/iokit/Kernel/arm/SweetAdreno.cpp
+@@ -515,6 +515,21 @@
+ 	if (r->nr_bos == 0 || r->nr_bos > SUBMIT_BOS_MAX || r->nr_cmds == 0 || r->nr_cmds > SUBMIT_CMDS_MAX) {
+ 		return kIOReturnBadArgument;
+ 	}
++	{
++		/* 1144: a wallpaper poster frame is ~450 ms of GPU on the one ring, and its 7 a second pile up in front of
++		 * backboardd's 10-30 ms frames (black screen for seconds after wake, stutter while unlocking). The poster
++		 * extensions get one submission in flight; backboardd's frame then waits for one poster frame, not a queue of
++		 * them. Under 1 s so waitFence never declares the GPU lost. */
++		char nm[MAXCOMLEN + 1] = {};
++		proc_selfname(nm, sizeof(nm));
++		if (!strncmp(nm, "MercuryPoster", 13) || !strncmp(nm, "PhotosPoster", 12)) {
++			IOLockLock(gAdrenoLock);
++			if (fLastFence != 0) {
++				(void)waitFence(fLastFence, 900 * NSEC_PER_MSEC);
++			}
++			IOLockUnlock(gAdrenoLock);
++		}
++	}
+ 	if ((r->flags & ~SWEET_MSM_SUBMIT_NO_IMPLICIT) != 0 || r->nr_in_syncobjs != 0 || r->nr_out_syncobjs != 0 ||
+ 	    r->in_syncobjs != 0 || r->out_syncobjs != 0 || (r->queueid >= QUEUE_IDS) ||
+ 	    (r->queueid != 0 && !(fQueues & (1ull << r->queueid)))) {
