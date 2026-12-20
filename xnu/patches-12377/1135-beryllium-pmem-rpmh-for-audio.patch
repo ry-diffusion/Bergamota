@@ -15,7 +15,7 @@ new file mode 100644
 index 0000000..baff3df
 --- /dev/null
 +++ b/bsd/dev/sweet_pmem.c
-@@ -0,0 +1,405 @@
+@@ -0,0 +1,408 @@
 +/* From lxsc-zk/polaris-ios26 (MIT License), xnu/added/bsd/dev/. Trimmed for beryllium. */
 +/*
 + * /dev/pmem: physical memory for userland hardware experiments (the GPU
@@ -419,6 +419,9 @@ index 0000000..baff3df
 +	devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "pmem");
 +	{ int m = cdevsw_add(-1, &sweet_modem_cdevsw); if (m >= 0) { devfs_make_node(makedev(m, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0400, "rmodem"); } }
 +	printf("SWEET PMEM: /dev/pmem ready (major %d)\n", major);
++	/* the audio DSP reads its PCM buffers through apps_smmu SID 0x1821; unmapped, the first fetch resets the SoC */
++	extern int sweet_smmu_map_sid(unsigned sid);
++	printf("SWEET PMEM: apps_smmu audio stream 0x1821 -> %d\n", sweet_smmu_map_sid(0x1821));
 +}
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/conf/files b/bsd/conf/files
