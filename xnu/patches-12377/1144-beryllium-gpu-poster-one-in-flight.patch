@@ -15,11 +15,11 @@ Subject: gpu: wallpaper poster extensions get one GPU submission in flight
 +		char nm[MAXCOMLEN + 1] = {};
 +		proc_selfname(nm, (int)sizeof(nm));
 +		if (!strncmp(nm, "MercuryPoster", 13) || !strncmp(nm, "PhotosPoster", 12)) {
-+			IOLockLock(gAdrenoLock);
++			sweet_gpu_lock();
 +			if (fLastFence != 0) {
 +				(void)waitFence(fLastFence, 900 * NSEC_PER_MSEC);
 +			}
-+			IOLockUnlock(gAdrenoLock);
++			sweet_gpu_unlock();
 +		}
 +	}
  	if ((r->flags & ~SWEET_MSM_SUBMIT_NO_IMPLICIT) != 0 || r->nr_in_syncobjs != 0 || r->nr_out_syncobjs != 0 ||
