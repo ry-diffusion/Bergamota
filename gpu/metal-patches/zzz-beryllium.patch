@@ -1,0 +1,31 @@
+diff --git a/air/chl_vk.c b/air/chl_vk.c
+index f23a37d..80e1abd 100644
+--- a/air/chl_vk.c
++++ b/air/chl_vk.c
+@@ -1865,7 +1865,7 @@ make_layout(struct chl_device *d, struct chl_layout *l, struct chl_stage_info *c
+                      return false;
+                }
+             }
+-            b[nb].pImmutableSamplers = &l->immutable[i];
++            /* not pImmutableSamplers: Turnip never fills them into a push set (all-zero sampler = repeat); pushed below */
+          }
+       }
+       if (t == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && stage < n_stages) {
+diff --git a/src/bgmtl.m b/src/bgmtl.m
+index 19c089b..1726b74 100644
+--- a/src/bgmtl.m
++++ b/src/bgmtl.m
+@@ -2682,6 +2682,13 @@ bg_bind_sampler(BGMTLCommandBuffer *cb, unsigned stage, NSUInteger index, id sam
+             (unsigned long)[(id<MTLTexture>)dst width], (unsigned long)[(id<MTLTexture>)dst height],
+             (unsigned long)[(id<MTLTexture>)dst pixelFormat], (unsigned long)ds, (unsigned long)dl, sz[0], sz[1], d[0], d[1],
+             (unsigned long)so, (unsigned long)bpr);
++   // unaligned compressed source: a KTX file's mip levels sit 4 bytes off a block boundary (Mercury's glass normal maps),
++   // which Apple's blitter takes and the Adreno's does not; copy them from an aligned scratch buffer
++   if ((so & 15) && [(id<MTLTexture>)dst pixelFormat] >= 130 && [(id<MTLTexture>)dst pixelFormat] < 220 && so < [(id<MTLBuffer>)buf length]) {
++      id tmp = [[_cb device] newBufferWithBytes:(const char *)[(id<MTLBuffer>)buf contents] + so
++                                         length:MIN([(id<MTLBuffer>)buf length] - so, bpr * size.height) options:0];
++      if (tmp) { objc_setAssociatedObject(_cb, tmp, tmp, OBJC_ASSOCIATION_RETAIN); [tmp release]; buf = tmp; so = 0; }
++   }
+    chl_copy_buffer_to_texture(_cb->_ccb, [(BGMTLBuffer *)buf chlBuffer], so, bpr, bpi, sz, [(BGMTLTexture *)dst chlTextureFor:_cb], (unsigned)ds,
+                               (unsigned)dl, d);
+    [_cb bgWrote:dst];

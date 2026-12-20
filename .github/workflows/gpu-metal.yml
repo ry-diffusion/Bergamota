@@ -10,6 +10,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: git submodule update --init gpu/metal
+      - name: Patches (TAOcroatia/Bergamota + beryllium fixes)
+        run: |
+          for p in gpu/metal-patches/*.patch; do git -C gpu/metal apply "$GITHUB_WORKSPACE/$p"; done
       - name: Deps
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1

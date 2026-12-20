@@ -1,0 +1,2 @@
+gpu/metal-patches/*.patch text eol=lf
+xnu/patches-12377/1143-sweet-decmpfs-lzfse.patch text eol=lf

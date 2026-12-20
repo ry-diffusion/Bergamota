@@ -1,0 +1,39 @@
+diff --git a/turnip/build-turnip.sh b/turnip/build-turnip.sh
+index 68f4b48..2268751 100755
+--- a/turnip/build-turnip.sh
++++ b/turnip/build-turnip.sh
+@@ -25,7 +25,7 @@ mkdir -p "$D"
+ cd "$D"
+ if [ ! -d mesa ]; then
+   git clone -q --shared "$MESA" mesa
+-  for p in air-frontend ir3-round-default ir3-ssbo-subdword ir3-context-error-return ir3-disk-cache-macho turnip-ios; do
++  for p in air-frontend ir3-round-default ir3-ssbo-subdword ir3-context-error-return ir3-disk-cache-macho turnip-ios ios-desc-log ios-blit-log turnip-recover ios-pitch-align; do
+     git -C mesa apply "$HERE/patches/mesa-26.2/$p.patch"
+   done
+   mkdir -p mesa/src/compiler/air
+@@ -42,11 +42,23 @@ Cflags: -I$LIBDRM/include/drm -I$LIBDRM
+ Libs: -L$D/drm-ios-link -ldrm
+ EOP
+ SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
++# ccache: Mesa is ~1200 compiles and CI builds it in a fresh $WORK, so wrap the compilers when ccache is
++# installed (CI restores its directory from the actions cache; see .github/workflows/gpu-metal.yml). The
++# link is not cached, and ccache's own hashing decides per file, so a changed patch recompiles only what it
++# touches.
++if command -v ccache >/dev/null 2>&1; then
++    C_BIN="['ccache','xcrun','--sdk','iphoneos','clang','-arch','arm64e']"
++    CPP_BIN="['ccache','xcrun','--sdk','iphoneos','clang++','-arch','arm64e']"
++    echo "build-turnip: using ccache ($(ccache --version | head -1))"
++else
++    C_BIN="['xcrun','--sdk','iphoneos','clang','-arch','arm64e']"
++    CPP_BIN="['xcrun','--sdk','iphoneos','clang++','-arch','arm64e']"
++fi
+ # pkg_config_libdir (not only _path): Homebrew's host SPIRV-Tools would otherwise be found and linked into the arm64e dylib
+ cat > ios.cross <<EOT
+ [binaries]
+-c = ['xcrun','--sdk','iphoneos','clang','-arch','arm64e']
+-cpp = ['xcrun','--sdk','iphoneos','clang++','-arch','arm64e']
++c = $C_BIN
++cpp = $CPP_BIN
+ objc = ['xcrun','--sdk','iphoneos','clang','-arch','arm64e']
+ ar = ['xcrun','--sdk','iphoneos','ar']
+ strip = ['xcrun','--sdk','iphoneos','strip']

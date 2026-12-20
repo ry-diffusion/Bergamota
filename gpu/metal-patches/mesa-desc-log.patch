@@ -1,0 +1,404 @@
+diff --git a/patches/mesa-26.2/ios-desc-log.patch b/patches/mesa-26.2/ios-desc-log.patch
+new file mode 100644
+index 0000000..4502aa0
+--- /dev/null
++++ b/patches/mesa-26.2/ios-desc-log.patch
+@@ -0,0 +1,398 @@
++diff --git a/src/freedreno/fdl/fd6_view.cc b/src/freedreno/fdl/fd6_view.cc
++--- a/src/freedreno/fdl/fd6_view.cc
+++++ b/src/freedreno/fdl/fd6_view.cc
++@@ -11,6 +11,54 @@
++ #include "freedreno_layout.h"
++ #include "fd6_format_table.h"
++ 
+++/* ios-desc-log: Bergamota diagnostic. A texture/image descriptor is the last place a GPU address is made below
+++ * the Vulkan API, so a descriptor whose base/flag address is outside the kernel's GPU address range
+++ * (client VA 0x80000000-0x100000000) is a CPU pointer that leaked into the GPU.
+++ * Logs to /private/var/tmp/tu-desc.log; the per-view line only with /private/var/tmp/tu-desc.on. */
+++#include <fcntl.h>
+++#include <stdarg.h>
+++#include <stdio.h>
+++#include <string.h>
+++#include <unistd.h>
+++
+++static int
+++ios_desc_on(void)
+++{
+++   static int on;
+++   if (on == 0)
+++      on = access("/private/var/tmp/tu-desc.on", F_OK) == 0 ? 1 : 2;
+++   return on == 1;
+++}
+++
+++static void
+++ios_desc_line(const char *fmt, ...)
+++{
+++   char buf[512], msg[448];
+++   va_list ap;
+++   int n;
+++   va_start(ap, fmt);
+++   vsnprintf(msg, sizeof(msg), fmt, ap);
+++   va_end(ap);
+++   n = snprintf(buf, sizeof(buf), "[%d] %s\n", (int)getpid(), msg);
+++   if (n > 0 && n < (int)sizeof(buf)) {
+++      int fd = open("/private/var/tmp/tu-desc.log", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+++      if (fd >= 0) {
+++         ssize_t w = write(fd, buf, n);
+++         (void)w;
+++         close(fd);
+++      }
+++   }
+++}
+++
+++#define IOS_VA_LO 0x80000000ull
+++#define IOS_VA_HI 0x100000000ull    /* the whole client window: BOs are first-fit from IOS_VA_LO, and a process
+++                                     * that allocates enough reaches past an arbitrary 0x82000000 */
+++static int
+++ios_va_bad(uint64_t va)
+++{
+++   return va != 0 && (va < IOS_VA_LO || va >= IOS_VA_HI);
+++}
+++
++ static enum a6xx_tex_type
++ fdl6_tex_type(enum fdl_view_type type, bool storage)
++ {
++@@ -534,6 +581,21 @@
++    if (is_d24s8 || blit_format == FMT6_Z24_UNORM_S8_UINT_AS_R8G8B8A8)
++       blit_format = FMT6_Z24_UNORM_S8_UINT;
++ 
+++   if (ios_desc_on())
+++      ios_desc_line("VIEW iova=%#llx off=%#llx base=%#llx ubwc=%#llx fmt=%s type=%d %ux%u d=%u lvl=%u+%u lyr=%u+%u ubwc_en=%d tile=%d mips=%u layrs=%u%s%s",
+++                    (unsigned long long)args->iova, (unsigned long long)view->offset,
+++                    (unsigned long long)base_addr, (unsigned long long)ubwc_addr,
+++                    util_format_name(args->format), (int)args->type, width, height, depth,
+++                    args->base_miplevel, args->level_count, args->base_array_layer, args->layer_count,
+++                    (int)ubwc_enabled, (int)layout->tile_mode, layout->mip_levels, layout->depth0,
+++                    ios_va_bad(base_addr) ? " BASE-BAD" : "", ios_va_bad(ubwc_addr) ? " UBWC-BAD" : "");
+++   if (ios_va_bad(base_addr) || ios_va_bad(ubwc_addr))
+++      ios_desc_line("VIEW-BAD iova=%#llx base=%#llx ubwc=%#llx fmt=%s %ux%u lvl=%u lyr=%u desc=%08x %08x %08x %08x %08x %08x %08x %08x",
+++                    (unsigned long long)args->iova, (unsigned long long)base_addr, (unsigned long long)ubwc_addr,
+++                    util_format_name(args->format), width, height, args->base_miplevel, args->base_array_layer,
+++                    view->descriptor[0], view->descriptor[1], view->descriptor[2], view->descriptor[3],
+++                    view->descriptor[4], view->descriptor[5], view->descriptor[6], view->descriptor[7]);
+++
++    view->width = width;
++    view->height = height;
++    view->need_y2_align =
++diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
++--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
++@@ -30,6 +30,36 @@
++ #include "tu_tracepoints.h"
++ #include "tu_trace_bin_layout.h"
++ 
+++/* ios-ds-check: Bergamota diagnostic. A draw state is a {GPU address, dword count} pair the CP reads with
+++ * CP_SET_DRAW_STATE, and it is the one GPU address path that is neither a descriptor (ios-desc-log) nor an
+++ * IB binding (chl): if one of these is stale or a CPU pointer, the CP faults at that address, which is how
+++ * the SpringBoard fault looks (in-window but above every BO, 128-byte aligned). Bad ones only, to
+++ * /private/var/tmp/tu-ib.log. */
+++#include <fcntl.h>
+++#include <stdarg.h>
+++#include <stdio.h>
+++#include <unistd.h>
+++
+++static void
+++ios_ds_line(const char *fmt, ...)
+++{
+++   char buf[384], msg[320];
+++   va_list ap;
+++   int n;
+++   va_start(ap, fmt);
+++   vsnprintf(msg, sizeof(msg), fmt, ap);
+++   va_end(ap);
+++   n = snprintf(buf, sizeof(buf), "[%d] %s\n", (int)getpid(), msg);
+++   if (n > 0 && n < (int)sizeof(buf)) {
+++      int fd = open("/private/var/tmp/tu-ib.log", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+++      if (fd >= 0) {
+++         ssize_t w = write(fd, buf, n);
+++         (void)w;
+++         close(fd);
+++      }
+++   }
+++}
+++
++ enum tu_cmd_buffer_status {
++    TU_CMD_BUFFER_STATUS_IDLE = 0,
++    TU_CMD_BUFFER_STATUS_ACTIVE = 1,
++@@ -1157,6 +1187,11 @@
++ tu_cs_emit_draw_state(struct tu_cs *cs, uint32_t id, struct tu_draw_state state)
++ {
++    uint32_t enable_mask;
+++
+++   if (state.iova && (state.iova < 0x80000000ull || state.iova >= 0x100000000ull))
+++      ios_ds_line("DRAWSTATE-BAD id=%u iova=%#llx size=%u writeable=%d", id,
+++                  (unsigned long long)state.iova, state.size, (int)state.writeable);
+++
++    switch (id) {
++    case TU_DRAW_STATE_VS:
++    case TU_DRAW_STATE_FS:
++diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu_descriptor_set.cc
++--- a/src/freedreno/vulkan/tu_descriptor_set.cc
+++++ b/src/freedreno/vulkan/tu_descriptor_set.cc
++@@ -35,6 +35,54 @@
++ #include "tu_subsampled_image.h"
++ #include "fdl/fd6_format_table.h"
++ 
+++/* ios-desc-log: Bergamota diagnostic. Every GPU address a shader can be handed (UBO, SSBO/buffer, image) passes
+++ * through these writers, so a 64-bit value outside the kernel's client VA range (0x80000000-0x100000000) is a
+++ * CPU pointer that leaked into a descriptor. /private/var/tmp/tu-desc.log;
+++ * /private/var/tmp/tu-desc.on also logs the good ones. */
+++#include <fcntl.h>
+++#include <stdarg.h>
+++#include <stdio.h>
+++#include <string.h>
+++#include <unistd.h>
+++
+++static int
+++ios_desc_on(void)
+++{
+++   static int on;
+++   if (on == 0)
+++      on = access("/private/var/tmp/tu-desc.on", F_OK) == 0 ? 1 : 2;
+++   return on == 1;
+++}
+++
+++static void
+++ios_desc_line(const char *fmt, ...)
+++{
+++   char buf[640], msg[576];
+++   va_list ap;
+++   int n;
+++   va_start(ap, fmt);
+++   vsnprintf(msg, sizeof(msg), fmt, ap);
+++   va_end(ap);
+++   n = snprintf(buf, sizeof(buf), "[%d] %s\n", (int)getpid(), msg);
+++   if (n > 0 && n < (int)sizeof(buf)) {
+++      int fd = open("/private/var/tmp/tu-desc.log", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+++      if (fd >= 0) {
+++         ssize_t w = write(fd, buf, n);
+++         (void)w;
+++         close(fd);
+++      }
+++   }
+++}
+++
+++#define IOS_VA_LO 0x80000000ull
+++#define IOS_VA_HI 0x100000000ull    /* the whole client window: BOs are first-fit from IOS_VA_LO, and a process
+++                                     * that allocates more than 32 MB reaches past an arbitrary 0x82000000 */
+++static int
+++ios_va_bad(uint64_t va)
+++{
+++   return va != 0 && (va < IOS_VA_LO || va >= IOS_VA_HI);
+++}
+++
++ static inline uint8_t *
++ pool_base(struct tu_descriptor_pool *pool)
++ {
++@@ -1137,6 +1185,9 @@
++    uint64_t va = buffer_info->address;
++    uint32_t range = buffer_info->range;
++ 
+++   if (ios_va_bad(va) || ios_desc_on())
+++      ios_desc_line("BUF va=%#llx range=%u%s", (unsigned long long)va, range, ios_va_bad(va) ? " VA-BAD" : "");
+++
++    if (info->props.storage_16bit) {
++       fdl6_buffer_view_init<CHIP>(dst, PIPE_FORMAT_R16_UINT, tu_swiz(X, Y, Z, W), va, range, 1, ssbo_emulation_mode);
++       dst += FDL6_TEX_CONST_DWORDS;
++@@ -1178,6 +1229,8 @@
++    uint64_t va = buffer_info->address;
++    /* The HW range is in vec4 units */
++    uint32_t range = va ? DIV_ROUND_UP(buffer_info->range, 16) : 0;
+++   if (ios_va_bad(va) || ios_desc_on())
+++      ios_desc_line("UBO va=%#llx range=%u%s", (unsigned long long)va, range, ios_va_bad(va) ? " VA-BAD" : "");
++    dst[0] = A6XX_UBO_0_BASE_LO(va);
++    dst[1] = A6XX_UBO_1_BASE_HI(va >> 32) | A6XX_UBO_1_SIZE(range);
++ 
++@@ -1204,6 +1257,21 @@
++ 
++    VK_FROM_HANDLE(tu_image_view, iview, image_info->imageView);
++ 
+++   if (ios_va_bad(iview->view.base_addr) || ios_va_bad(iview->view.ubwc_addr) || ios_desc_on()) {
+++      bool bad = ios_va_bad(iview->view.base_addr) || ios_va_bad(iview->view.ubwc_addr);
+++      ios_desc_line("IMG dst=%p type=%d base=%#llx ubwc=%#llx %ux%u off=%#x%s%s desc=%08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x",
+++                    (void *)dst, (int)descriptor_type, (unsigned long long)iview->view.base_addr,
+++                    (unsigned long long)iview->view.ubwc_addr, iview->view.width, iview->view.height,
+++                    iview->view.offset,
+++                    bad ? " BASE-BAD" : "", ios_va_bad(iview->view.ubwc_addr) ? "/UBWC-BAD" : "",
+++                    iview->view.descriptor[0], iview->view.descriptor[1], iview->view.descriptor[2],
+++                    iview->view.descriptor[3], iview->view.descriptor[4], iview->view.descriptor[5],
+++                    iview->view.descriptor[6], iview->view.descriptor[7], iview->view.descriptor[8],
+++                    iview->view.descriptor[9], iview->view.descriptor[10], iview->view.descriptor[11],
+++                    iview->view.descriptor[12], iview->view.descriptor[13], iview->view.descriptor[14],
+++                    iview->view.descriptor[15]);
+++   }
+++
++    if (descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
++       memcpy(dst, iview->view.storage_descriptor, sizeof(iview->view.storage_descriptor));
++    } else {
++diff --git a/src/freedreno/vulkan/tu_knl_drm_msm.cc b/src/freedreno/vulkan/tu_knl_drm_msm.cc
++--- a/src/freedreno/vulkan/tu_knl_drm_msm.cc
+++++ b/src/freedreno/vulkan/tu_knl_drm_msm.cc
++@@ -28,6 +28,153 @@
++ #include "tu_queue.h"
++ #include "tu_rmv.h"
++ 
+++/* ios-ib-scan: Bergamota diagnostic. The SpringBoard SMMU fault (FSR 0x402, a translation fault) hits an
+++ * address that is inside the kernel's client VA window (0x80000000-0x100000000) but above every BO the
+++ * process allocated, and every descriptor/UBO/SSBO/bind address is correct (see ios-desc-log). So the bad
+++ * value is either a register write in the command stream or a CPU pointer that leaked into it. This scans
+++ * every IB the queue is about to submit for 64-bit values that look like one of those, and logs the dword
+++ * offset and 16 dwords of context, so the packet can be decoded. /private/var/tmp/tu-ib.log;
+++ * /private/var/tmp/tu-ib.on also logs the (clean) submits. */
+++#include <stdarg.h>
+++#include <stdio.h>
+++#include <string.h>
+++#include <unistd.h>
+++
+++static int
+++ios_ib_on(void)
+++{
+++   static int on;
+++   if (on == 0)
+++      on = access("/private/var/tmp/tu-ib.on", F_OK) == 0 ? 1 : 2;
+++   return on == 1;
+++}
+++
+++static void
+++ios_ib_line(const char *fmt, ...)
+++{
+++   char buf[768], msg[704];
+++   va_list ap;
+++   int n;
+++   va_start(ap, fmt);
+++   vsnprintf(msg, sizeof(msg), fmt, ap);
+++   va_end(ap);
+++   n = snprintf(buf, sizeof(buf), "[%d] %s\n", (int)getpid(), msg);
+++   if (n > 0 && n < (int)sizeof(buf)) {
+++      int fd = open("/private/var/tmp/tu-ib.log", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+++      if (fd >= 0) {
+++         ssize_t w = write(fd, buf, n);
+++         (void)w;
+++         close(fd);
+++      }
+++   }
+++}
+++
+++/* iOS keeps the app heap and the dyld shared cache at 0x1_00000000-0x1_ffffffff, so a 64-bit address built
+++ * from a CPU pointer has a high dword of 1 and a 128-byte-aligned low dword; when the high dword is lost, the
+++ * fault names that low dword alone. Both forms are what this scan looks for. The old "in the client window but
+++ * above every buffer" rule is gone: it matched float constants and the operand of a type-4 header
+++ * (0x4X....01 followed by 1), which was most of what it ever logged. */
+++#define IOS_IB_PTR_HI 1u
+++
+++static unsigned ios_ib_lines, ios_ib_bad, ios_ib_submits;
+++
+++static void
+++ios_ib_scan(uint64_t iova, uint32_t off, const uint32_t *d, uint32_t n)
+++{
+++   ios_ib_submits++;
+++   if (ios_ib_on() && ios_ib_lines < 4000) {
+++      ios_ib_line("SUBMIT iova=%#llx off=%#x dw=%u", (unsigned long long)iova, off, n);
+++      ios_ib_lines++;
+++   }
+++   /* Every dword, not every other one: type-7 packets have odd sizes (a 1-dword header plus an arbitrary
+++    * payload), so a parameter such as a base address lands on either parity. */
+++   for (uint32_t i = 0; i < n; i++) {
+++      uint32_t lo = d[i], hi = i + 1 < n ? d[i + 1] : 0;
+++      bool bad = hi == IOS_IB_PTR_HI && (lo & 0x7f) == 0 && lo >= 0x80000000u;   /* 0x1_xxxxxxxx: CPU pointer */
+++      if (!bad)
+++         continue;
+++      ios_ib_bad++;
+++      if (ios_ib_lines >= 4000)
+++         continue;
+++      ios_ib_lines++;
+++      ios_ib_line("IB-BAD iova=%#llx off=%#x dw=%u lo=%#x hi=%#x align128=%d ctx=%08x %08x %08x %08x %08x %08x %08x %08x",
+++                  (unsigned long long)iova, off, i, lo, hi, (int)((lo & 0x7f) == 0),
+++                  i >= 4 ? d[i - 4] : 0, i >= 3 ? d[i - 3] : 0, i >= 2 ? d[i - 2] : 0, i >= 1 ? d[i - 1] : 0,
+++                  lo, hi, i + 2 < n ? d[i + 2] : 0, i + 3 < n ? d[i + 3] : 0);
+++   }
+++}
+++
+++static void
+++ios_ib_scan_submit(struct tu_msm_queue_submit *submit)
+++{
+++   if (!ios_ib_on())
+++      return;
+++
+++   unsigned n_cmd =
+++      util_dynarray_num_elements(&submit->commands, struct drm_msm_gem_submit_cmd);
+++
+++   for (unsigned ci = 0; ci < n_cmd; ci++) {
+++      struct drm_msm_gem_submit_cmd *cmd =
+++         util_dynarray_element(&submit->commands, struct drm_msm_gem_submit_cmd, ci);
+++      struct tu_bo **bop =
+++         util_dynarray_element(&submit->command_bos, struct tu_bo *, ci);
+++      struct tu_bo *bo = *bop;
+++
+++      if (!bo || !bo->map || cmd->size == 0 ||
+++          (uint64_t)cmd->submit_offset + cmd->size > bo->size)
+++         continue;
+++      ios_ib_scan(bo->iova + cmd->submit_offset, cmd->submit_offset,
+++                  (const uint32_t *)((const uint8_t *)bo->map + cmd->submit_offset),
+++                  cmd->size / 4);
+++   }
+++}
+++
+++/* Fallback for the same leak: the CP reads a draw state's *contents* (RB_MRT bases, VFD bases, descriptor
+++ * table addresses) from a BO, so a bad register value never appears in the IB dword stream. Scan the small
+++ * BOs of the submit (state/cmd/descriptor tables; big ones are textures and vertex data) for the same
+++ * 128-byte-aligned pattern. Only with /private/var/tmp/tu-ib.on, and only for the first few hundred submits
+++ * of a process, because it reads a few MB per submit. */
+++#define IOS_BO_SCAN_MAX_SIZE (64 * 1024)
+++#define IOS_BO_SCAN_MAX_BOS  4096
+++#define IOS_BO_SCAN_MAX_SCANS 1500
+++
+++static unsigned ios_ib_boscans;
+++
+++static void
+++ios_ib_scan_bos(struct tu_device *dev)
+++{
+++   /* Its own budget: a frame has several IBs, so keying this on the IB counter stopped it after a few seconds. */
+++   if (!ios_ib_on() || ios_ib_boscans >= IOS_BO_SCAN_MAX_SCANS)
+++      return;
+++   ios_ib_boscans++;
+++
+++   uint32_t nbo = dev->submit_bo_count;
+++   if (nbo > IOS_BO_SCAN_MAX_BOS)
+++      nbo = IOS_BO_SCAN_MAX_BOS;
+++
+++   for (uint32_t k = 0; k < nbo; k++) {
+++      struct tu_bo *bo = tu_device_lookup_bo(dev, dev->submit_bo_list[k].handle);
+++      if (!bo || !bo->map || bo->size < 64 || bo->size > IOS_BO_SCAN_MAX_SIZE)
+++         continue;
+++      const uint32_t *d = (const uint32_t *)bo->map;
+++      uint32_t n = (uint32_t)(bo->size / 4);
+++      for (uint32_t i = 0; i < n; i++) {
+++         uint32_t lo = d[i], hi = i + 1 < n ? d[i + 1] : 0;
+++         if (hi != IOS_IB_PTR_HI || (lo & 0x7f) != 0 || lo < 0x80000000u)
+++            continue;
+++         ios_ib_bad++;
+++         if (ios_ib_lines >= 4000)
+++            continue;
+++         ios_ib_lines++;
+++         ios_ib_line("BO-BAD iova=%#llx dw=%u lo=%#x ctx=%08x %08x %08x %08x %08x %08x %08x %08x",
+++                     (unsigned long long)bo->iova, i, lo,
+++                     i >= 4 ? d[i - 4] : 0, i >= 3 ? d[i - 3] : 0, i >= 2 ? d[i - 2] : 0,
+++                     i >= 1 ? d[i - 1] : 0, lo, hi,
+++                     i + 2 < n ? d[i + 2] : 0, i + 3 < n ? d[i + 3] : 0);
+++      }
+++   }
+++}
+++
++ static int
++ tu_drm_get_param(int fd, uint32_t param, uint64_t *value)
++ {
++@@ -1525,6 +1672,9 @@
++          }
++       }
++ 
+++      ios_ib_scan_submit(submit);
+++      ios_ib_scan_bos(queue->device);
+++
++       struct drm_msm_gem_submit req = {
++          .flags = flags,
++          .nr_bos = entry_count ? queue->device->submit_bo_count : 0,
