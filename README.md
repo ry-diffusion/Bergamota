@@ -17,11 +17,11 @@ The phone boots the iOS 26.6.2 userland identifying itself as an iPhone 11 (`iPh
 | --- | --- |
 | Boot, home screen, apps, icons, widgets | works; occasional freezes, and boot takes several minutes |
 | GPU | Adreno 630 through Mesa; visual glitches remain, about 10-25 FPS while swiping |
-| Wi-Fi | connects; does not rejoin by itself after a reboot |
+| Wi-Fi | connects; rejoins after a reboot through a helper (`findings`: `wjoin`) |
 | Location, Weather app | works, loads slowly |
 | Battery, charging | works |
-| Brightness | Settings only; the Control Center slider does not work |
-| Bluetooth | not working, service disabled for now |
+| Brightness | Settings and the Control Center slider (needs `brfix` from `findings`) |
+| Bluetooth | turns on, scans and lists devices; pairing and audio not tested |
 | Sound | the two bottom speakers play iOS sounds without stutter (`ios26-audio` kernel); it has to be started from the PC after every boot |
 | Earpiece speaker, microphone | not working |
 | Cellular / SIM, camera, sensors | not working |
