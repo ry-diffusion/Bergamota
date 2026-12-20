@@ -112,7 +112,7 @@ index 0000000..baff3df
 +	uint64_t win;
 +} pm_map[PMEM_MAPS];
 +static unsigned pm_map_next;
-+static uint32_t pm_bounce[4096 / 4];
++static uint32_t pm_bounce[16384 / 4];    /* one page: iOS kernels use 16 KiB pages */
 +
 +static LCK_GRP_DECLARE(sweet_pmem_grp, "sweet_pmem");
 +static LCK_MTX_DECLARE(sweet_pmem_lock, &sweet_pmem_grp);
