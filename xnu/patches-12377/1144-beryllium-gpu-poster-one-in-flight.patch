@@ -13,7 +13,7 @@ Subject: gpu: wallpaper poster extensions get one GPU submission in flight
 +		 * extensions get one submission in flight; backboardd's frame then waits for one poster frame, not a queue of
 +		 * them. Under 1 s so waitFence never declares the GPU lost. */
 +		char nm[MAXCOMLEN + 1] = {};
-+		proc_selfname(nm, sizeof(nm));
++		proc_selfname(nm, (int)sizeof(nm));
 +		if (!strncmp(nm, "MercuryPoster", 13) || !strncmp(nm, "PhotosPoster", 12)) {
 +			IOLockLock(gAdrenoLock);
 +			if (fLastFence != 0) {
