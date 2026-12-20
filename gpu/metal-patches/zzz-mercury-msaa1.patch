@@ -1,0 +1,65 @@
+diff --git a/src/bgmtl.m b/src/bgmtl.m
+index 1726b74..e4fc767 100644
+--- a/src/bgmtl.m
++++ b/src/bgmtl.m
+@@ -163,6 +163,21 @@ bg_refuse_dump(NSData *vair, NSString *vname, NSData *fair, NSString *fname, con
+          writeToFile:[stem stringByAppendingFormat:@".%s.%s.bc", i < nvl ? "lv" : "lf", lk[i].name ? lk[i].name : "linked"] atomically:NO];
+ }
+ 
++// 4x MSAA is drawn as 1x in the wallpaper poster (MercuryPosterExtension): on the A630 its multisampled passes cost a frame
++// ~2x (155 -> 85 ms measured on the poster) and a poster frame that long queues backboardd's frames behind it (black screen
++// 4 s after wake, stutter while unlocking). /private/var/tmp/bgmtl.msaa1 turns it on for every process, bgmtl.nomsaa1 off.
++static int
++bg_msaa1(void)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *prog = getprogname();
++      on = access("/private/var/tmp/bgmtl.msaa1", F_OK) == 0 ||
++           (prog && !strcmp(prog, "MercuryPosterExtension") && access("/private/var/tmp/bgmtl.nomsaa1", F_OK) != 0);
++   }
++   return on;
++}
++
+ // BGMTL_TRACE=1 or /private/var/tmp/bgmtl.trace (or bgmtl.tracing): one line per command buffer, render pass, pipeline build and commit
+ // (what a client such as CoreAnimation sends)
+ static int
+@@ -1413,7 +1428,7 @@ bg_air_slice(NSData *d)
+    }
+    struct chl_render_pipeline_desc pd;
+    memset(&pd, 0, sizeof(pd));
+-   pd.sample_count = (unsigned)[descriptor sampleCount];
++   pd.sample_count = bg_msaa1() ? 1u : (unsigned)[descriptor sampleCount];
+    if ([descriptor respondsToSelector:@selector(isAlphaToCoverageEnabled)]) pd.alpha_to_coverage = [descriptor isAlphaToCoverageEnabled];
+    if ([descriptor respondsToSelector:@selector(inputPrimitiveTopology)]) pd.topology_class = (unsigned)[descriptor inputPrimitiveTopology];
+    // Chlorophyll: the functions each stage links in (MTLLinkedFunctions: iOS 26's RenderBox supplies its effect functions this way
+@@ -2753,6 +2768,11 @@ bg_bind_sampler(BGMTLCommandBuffer *cb, unsigned stage, NSUInteger index, id sam
+    _desc.array_length = (unsigned)[d arrayLength];
+    _desc.mip_levels = (unsigned)[d mipmapLevelCount];
+    _desc.sample_count = (unsigned)[d sampleCount];
++   if (bg_msaa1() && _desc.sample_count > 1) {   // MTLTextureType2DMultisample (4) -> 2D (2), ...Array (8) -> 2DArray (3)
++      _desc.sample_count = 1;
++      if (_desc.type == 4) _desc.type = 2;
++      else if (_desc.type == 8) _desc.type = 3;
++   }
+    _desc.usage = (unsigned)[d usage];
+    // MTLTextureDescriptor.swizzle (QuartzCore 26 forces alpha to one for opaque content this way)
+    _swizzle = [d swizzle];
+@@ -3397,6 +3417,17 @@ static void
+ bg_attachment(BGMTLCommandBuffer *cb, MTLRenderPassAttachmentDescriptor *a, struct chl_attachment *out)
+ {
+    uint64_t t0 = bg_ns();
++   if (bg_msaa1() && [a resolveTexture] && ([a storeAction] == 2 || [a storeAction] == 3)) {
++      // no multisample target: draw straight into what would have been resolved into
++      out->texture = [(BGMTLTexture *)[a resolveTexture] chlTextureFor:cb];
++      g_imp += bg_ns() - t0;
++      out->level = (unsigned)[a resolveLevel];
++      out->slice = (unsigned)([a resolveSlice] + [a resolveDepthPlane]);
++      out->load_action = (unsigned)[a loadAction];
++      out->store_action = 1;   // MTLStoreActionStore
++      [cb bgWrote:(BGMTLTexture *)[a resolveTexture]];
++      return;
++   }
+    out->texture = [(BGMTLTexture *)[a texture] chlTextureFor:cb];
+    g_imp += bg_ns() - t0;
+    out->level = (unsigned)[a level];
