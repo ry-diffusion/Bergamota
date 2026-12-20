@@ -40,7 +40,7 @@ index 0000000..baff3df
 + *
 + * Userland side: work/userland/gpu/pmem.h (same structs and numbers).
 + */
-+#if defined(ARM64_BOARD_CONFIG_BCM2837)
++#if defined(ARM64_BOARD_CONFIG_SWEET)
 +#include <sys/param.h>
 +#include <sys/systm.h>
 +#include <sys/conf.h>
@@ -420,7 +420,7 @@ index 0000000..baff3df
 +	{ int m = cdevsw_add(-1, &sweet_modem_cdevsw); if (m >= 0) { devfs_make_node(makedev(m, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0400, "rmodem"); } }
 +	printf("SWEET PMEM: /dev/pmem ready (major %d)\n", major);
 +}
-+#endif /* ARM64_BOARD_CONFIG_BCM2837 */
++#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/conf/files b/bsd/conf/files
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
