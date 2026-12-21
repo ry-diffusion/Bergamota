@@ -1,0 +1,42 @@
+name: Crimson
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      GPU_METAL_WORK: /Users/runner/gpu-work
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: TAOcroatia/Bergamota
+          ref: develop
+          path: bg
+      - uses: actions/checkout@v4
+        with:
+          repository: ry-diffusion/Crimson
+          ref: d0bbd48
+          path: crimson
+      - name: Deps
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install bison glslang pkg-config llvm || true
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          mkdir -p "$GPU_METAL_WORK"
+          python3 -m venv "$GPU_METAL_WORK/venv"
+          "$GPU_METAL_WORK/venv/bin/pip" install -q meson ninja mako pyyaml packaging
+          git clone -q --depth 1 --branch libdrm-2.4.124 https://gitlab.freedesktop.org/mesa/drm.git "$GPU_METAL_WORK/libdrm-src"
+      - name: Build
+        run: |
+          export BERGAMOTA="$GITHUB_WORKSPACE/bg" GPU_EAGL_VENV="$GPU_METAL_WORK/venv" GPU_EAGL_LIBDRM="$GPU_METAL_WORK/libdrm-src"
+          OUT="$GPU_METAL_WORK/out-crimson"
+          cd crimson
+          bash ios/turnip/build-turnip.sh "$OUT"
+          bash ios/build.sh "$OUT"
+          bash ios/inject/build.sh "$OUT"
+          tar czf "$GITHUB_WORKSPACE/crimson-userland.tgz" -C "$GPU_METAL_WORK" out-crimson
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crimson-userland
+          path: crimson-userland.tgz

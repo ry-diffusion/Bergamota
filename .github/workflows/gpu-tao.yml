@@ -1,0 +1,40 @@
+name: GPU from TAOcroatia sources
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      GPU_METAL_WORK: /Users/runner/gpu-work
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: TAOcroatia/Bergamota
+          ref: develop
+      - run: |
+          git submodule update --init gpu/metal
+          for p in gpu/metal-patches/*.patch; do git -C gpu/metal apply "$GITHUB_WORKSPACE/$p"; done
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/research/poco-f1-ios26/push-inline-sampler.patch" | git -C gpu/metal apply
+          sed -i '' 's/ ios-desc-log ios-blit-log//' gpu/metal/turnip/build-turnip.sh
+          sed -i '' 's/if (addr >= CHL_VA_LO && addr < CHL_VA_HI)/if (1)/' gpu/metal/air/chl_vk.c
+          sed -i '' 's/OBJC="-O1 -g /OBJC="-O3 -DNDEBUG /' gpu/metal/turnip/build-metal.sh
+          grep -q 'if (1)' gpu/metal/air/chl_vk.c && grep -q 'O3 -DNDEBUG' gpu/metal/turnip/build-metal.sh
+      - name: Deps
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install bison glslang pkg-config || true
+          mkdir -p "$GPU_METAL_WORK"
+          python3 -m venv "$GPU_METAL_WORK/venv"
+          "$GPU_METAL_WORK/venv/bin/pip" install -q meson ninja mako pyyaml packaging
+          git clone -q --depth 1 --branch libdrm-2.4.124 https://gitlab.freedesktop.org/mesa/drm.git "$GPU_METAL_WORK/libdrm-src"
+      - name: Build
+        run: |
+          export GPU_EAGL_VENV="$GPU_METAL_WORK/venv" GPU_EAGL_LIBDRM="$GPU_METAL_WORK/libdrm-src"
+          gpu/metal/turnip/build-turnip.sh
+          gpu/metal/turnip/build-metal.sh "$GPU_METAL_WORK/out-metal"
+          tar czf gpu-userland.tgz -C "$GPU_METAL_WORK" out-metal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpu-userland
+          path: gpu-userland.tgz

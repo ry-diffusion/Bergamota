@@ -1,0 +1,32 @@
+diff --git a/air/chl_vk.c b/air/chl_vk.c
+index 2cca55f..1d39b7a 100644
+--- a/air/chl_vk.c
++++ b/air/chl_vk.c
+@@ -1852,7 +1852,7 @@ make_layout(struct chl_device *d, struct chl_layout *l, struct chl_stage_info *c
+                      return false;
+                }
+             }
+-            b[nb].pImmutableSamplers = &l->immutable[i];
++            /* not pImmutableSamplers: Turnip never fills them into a push set (all-zero sampler = repeat); pushed below */
+          }
+       }
+       if (t == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && stage < n_stages) {
+@@ -2382,7 +2382,7 @@ flush_bindings(struct chl_cmdbuf *cb, VkPipelineBindPoint bp, const struct chl_l
+    uint32_t push[64] = { 0 };
+    unsigned nw = 0;
+    for (unsigned i = 0; i < AIR_VK_MAX_BINDINGS; i++) {
+-      if (!l->bindings.type[i] || l->immutable[i])
++      if (!l->bindings.type[i])
+          continue;
+       if (nw == 32) {
+          say(why, why_size, "more than 32 resources in one draw or dispatch");
+@@ -2453,7 +2453,8 @@ flush_bindings(struct chl_cmdbuf *cb, VkPipelineBindPoint bp, const struct chl_l
+          } else {
+             unsigned n = local - AIR_VK_SAMPLER_BINDING;
+             struct chl_sampler *s = sb->smp[n];
+-            cand = (VkDescriptorImageInfo){ s ? s->vk : d->default_sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
++            cand = (VkDescriptorImageInfo){ l->immutable[i] ? l->immutable[i] : s ? s->vk : d->default_sampler,
++                                            VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+          }
+          if (!changed) {
+             VkDescriptorImageInfo *old = &cb->pushed[bpi][i].i;
