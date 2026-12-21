@@ -1,0 +1,31 @@
+--- a/bsd/dev/sweet_pmem.c
++++ b/bsd/dev/sweet_pmem.c
+@@ -81,6 +81,7 @@ struct pmem_rpmh {
+ };
+ #define PMEM_RPMH       _IOW('P', 5, struct pmem_rpmh)
+ extern int sweet_rpmh_arc_vote(const char *res, bool max);
++extern int sweet_rpmh_rfclk_enable(const char *res);
+ 
+ #define PMEM_MAPS       16              /* 2 MB device windows, round robin */
+ #define PMEM_WIN        0x80000ULL
+@@ -327,7 +328,8 @@ pm_ioctl(__unused dev_t dev, u_long cmd, caddr_t data, __unused int flag, __unus
+ 		struct pmem_rpmh *r = (struct pmem_rpmh *)data;
+ 		r->res[sizeof(r->res) - 1] = 0;
+ 		lck_mtx_unlock(&sweet_pmem_lock);       /* waits up to 100 ms; not under our lock */
+-		err = sweet_rpmh_arc_vote(r->res, r->value[0] != 0);      /* any level = max, 0 = off */
++		/* WCD9340 MCLK (microphone): LN_BB_CLK2 is an RPMh clock, not an ARC level */
++		err = !strcmp(r->res, "lnbclka2") ? sweet_rpmh_rfclk_enable(r->res) : sweet_rpmh_arc_vote(r->res, r->value[0] != 0);      /* any level = max, 0 = off */
+ 		printf("SWEET PMEM: rpmh %s %u cmds (%#x=%u ...) -> %d\n", r->res, r->n, r->offset[0], r->value[0], err);
+ 		return err;
+ 	}
+--- a/bsd/dev/sweet_rpmh.c
++++ b/bsd/dev/sweet_rpmh.c
+@@ -395,7 +395,7 @@ static const struct { const char *res; unsigned lo, hi; } rh_wcn_rails[] = {
+ int
+ sweet_rpmh_rfclk_enable(const char *res)
+ {
+-	if (!sweet_board_beryllium() || !res || strcmp(res, "rfclka2")) {
++	if (!sweet_board_beryllium() || !res || (strcmp(res, "rfclka2") && strcmp(res, "lnbclka2"))) {
+ 		printf("SWEET RPMH: %s is not an allowed RF clock\n", res ? res : "(null)");
+ 		return EINVAL;
+ 	}
