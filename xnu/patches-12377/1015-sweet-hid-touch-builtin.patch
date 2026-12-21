@@ -1,4 +1,4 @@
-From: Bergamota
+From: Sweet
 Subject: [PATCH] sweet: touch events are built-in (kIOHIDEventOptionIsBuiltIn)
 
 ---

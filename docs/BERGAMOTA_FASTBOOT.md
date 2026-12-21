@@ -16,7 +16,7 @@ Status: compiles; the protocol, sparse, GPT/allowlist, hash and delta-tool end-t
 `bergamota.fastboot=0` (`BERGAMOTA=0`) keeps the old loader/diagnostics path. If fastboot cannot start (USB init error, no buffer) the reason is
 shown for 30 s and the old path continues (a payload in the ramdisk still boots). `bergamota.smmu=0` skips the SMMU step (debug).
 
-## Controller bring-up (copy of what finally worked in xnu: sweet_usb.c `sweetusbfix=7` + sweet_smmu.c)
+## Controller bring-up (copy of what finally worked in xnu: bergamota_usb.c `bergamotausbfix=7` + bergamota_smmu.c)
 MMU off, Device memory, polled, event interrupt masked. After `fastboot boot`, ABL leaves GDSC/clocks on but the QUSB2 PHY powered down
 (PWR_CTRL1 0x23, POWER_DOWN set); every earlier xnu attempt that only "took over the halted core" timed out in SETEPCONFIG (NOTES).
 1. Check GCC USB30_PRIM GDSCR bit31 and CBCRs (master, cfg-noc) before touching DWC3 (a gated block hangs the bus); best-effort enable otherwise.
@@ -25,7 +25,7 @@ MMU off, Device memory, polled, event interrupt masked. After `fastboot boot`, A
 4. Linux core soft reset (GCTL.CORESOFTRESET + both PHYSOFTRST, 100 ms), DCTL.CSFTRST, then restore ABL's GCTL with RAMCLKSEL = 0.
 5. HS quirks (GUCTL1 bit17, DCTL INITU1/2ENA = 0, GUSB2PHYCFG SUSPHY/ENBLSLPM = 0), GUCTL1 bit26.
 6. apps_smmu (0x15000000): stream 0x740 (DT `iommus = <&apps_smmu 0x740 0>`) -> a stage-1 context bank that identity-maps DRAM
-   0x80000000..0x27fffffff (Normal NC), exactly as sweet_smmu.c. Under the Qualcomm hypervisor an unmapped stream faults and the first DMA resets the SoC.
+   0x80000000..0x27fffffff (Normal NC), exactly as bergamota_smmu.c. Under the Qualcomm hypervisor an unmapped stream faults and the first DMA resets the SoC.
    An existing exact SMR is retargeted, otherwise a free one is used; the originals are restored by `usb_dwc3_stop()`.
 7. Our event buffer (4 KiB in the image), DEVTEN = reset/disconnect/connect-done, DEVSPD = HS, ep0 config, DALEPENA, SETUP TRB.
 8. QSCRATCH VBUS override (HS_PHY_CTRL bits 20/28, SS_PHY_CTRL bit 24), then DCTL.RUN_STOP.
@@ -59,6 +59,7 @@ Bus reset/disconnect ends all transfers, returns ep0 to SETUP and tells the prot
 `reboot` (restart reason 0x77665501, PSCI SYSTEM_RESET, PS_HOLD fallback), `reboot-bootloader` (IMEM 0x146bf65c = 0x77665500: ABL fastboot), `continue` (= reboot); unchanged.
 Everything else (`format`, `set_active`, `flashing`, logical-partition and snapshot commands, unknown `oem` ...) answers FAIL. Link loss drops the session state (download, staged data).
 If the loader fails after OKAY the error is shown on the boot screen and the phone resets into ABL fastboot after 20 s.
+Layout (Bergamota identity, `tools/identity/IDENTITY.md`, `enxerto/fbui.c`): wordmark, a leaf green FASTBOOT pill, the giant white iOS numerals behind Newton, whose coat dissolves in halftone into an ink panel holding the status, detail, progress bar, charge line, diagnostics and the key hint; on a failed boot the panel grows up over the portrait with the log tail. Host previews: `tools/identity/mkpreviews.sh`.
 Screen: USB state, buffer, last command/reply, download MiB, event/setup counters, DWC3/GCTL/QUSB2/SMMU diagnostics (for the first hardware run); during storage commands
 **FLASHING USERDATA 37%** with `<MiB done> / <MiB total> MiB  <MB/s>  total <MiB> MiB written`, **READING USERDATA** while hashing, **ERASING USERDATA**, and after the command
 `wrote userdata 512 MiB 187 MB/s (verified)`; while receiving `RECEIVING 45%` with the USB MB/s.
@@ -160,5 +161,5 @@ Build: `BOARD=beryllium DTB=.../dtb/beryllium/dtb enxerto/build.sh` -> `enxerto/
 On a power-on without fastboot, ABL leaves USB off. `usb_power_up()`: if GDSC/clocks are on, nothing. Otherwise: cfg-noc/aggre/ahb2phy branches, CLKREF_EN, clear GDSC SW_COLLAPSE,
 master RCG 66.67 MHz (GPLL0/9; DT core-clk-rate-hs), mock-UTMI/aux RCGs 19.2 MHz (XO), branches, BCR pulses (USB30_PRIM 0xf000, AHB2PHY 0x6a000, QUSB2PHY 0x12000),
 the QUSB2 init sequence from live.dts ending with PWR_CTRL1 = 0x22, then reads GSNPSID. Not handled: PHY supplies (vdda18/vdda33/vdd via PMIC/RPMh), the efuse tune correction,
-PIPE/QMP SuperSpeed (port is USB 2.0). The GCC offsets of cfg-noc (0x0502c) and aggre are copied from sweet_usb.c (checked on beryllium by the xnu probe only in the "already on" case);
+PIPE/QMP SuperSpeed (port is USB 2.0). The GCC offsets of cfg-noc (0x0502c) and aggre are copied from bergamota_usb.c (checked on beryllium by the xnu probe only in the "already on" case);
 voted-clock enable registers are not used. Treat as best effort.

@@ -62,7 +62,7 @@ index 0000000000000000000000000000000000000000..ff83baae36c242421031c7a77651402b
 +void SweetAdrenoPublish(void);
 +}
 +
-+#define GEM_MAX                 4096
++#define GEM_MAX                 16384
 +#define GEM_SIZE_MAX            (256ull << 20)
 +#define QUEUE_IDS               64
 +#define SUBMIT_BOS_MAX          4096

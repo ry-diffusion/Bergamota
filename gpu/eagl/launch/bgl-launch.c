@@ -5,7 +5,7 @@
  * execs plain /usr/libexec/backboardd, exactly as without this wrapper.
  *
  *   boot-arg bglrender=es    inject the GL shim (DEPRECATED ES renderer, explicit only); GPU if the kernel offers it, else softpipe
- *   boot-arg bglrender=soft  inject the GL shim, force softpipe (SWEET_GPU=0)
+ *   boot-arg bglrender=soft  inject the GL shim, force softpipe (BERGAMOTA_GPU=0)
  *   boot-arg bglrender=1     NO LONGER the ES renderer (2026-10-24): Metal (Chlorophyll) when armed, else plain backboardd, whose
  *                            render server then draws with CoreAnimation's own CPU renderer
  *   boot-arg bgldebug=1      additionally EAGL_SHIM_DEBUG=1 (shim logging to the log file below)
@@ -215,10 +215,16 @@ static void clean_legibility_pools(void)
 		fprintf(stderr, "bgl-launch: removed %u stale legibility pool file%s\n", n, n == 1 ? "" : "s");
 }
 
-#define BB_ARM    "/private/var/tmp/bgmtl-bb.arm"
-#define BB_OFF    "/private/var/tmp/bgmtl-bb.off"
-#define BB_STATE  "/private/var/tmp/bgmtl-bb.state"
-#define BB_LIBDIR "/usr/local/lib/bgmtl"
+/* Crimson names since 2026-11-26 (crimson-bb.*, /usr/local/lib/crimson); the old bgmtl ones still count while only they exist. */
+static const char *bb_pick(const char *now, const char *old)
+{
+	struct stat st;
+	return stat(now, &st) == 0 || stat(old, &st) != 0 ? now : old;
+}
+#define BB_ARM    bb_pick("/private/var/tmp/crimson-bb.arm", "/private/var/tmp/bgmtl-bb.arm")
+#define BB_OFF    bb_pick("/private/var/tmp/crimson-bb.off", "/private/var/tmp/bgmtl-bb.off")
+#define BB_STATE  bb_pick("/private/var/tmp/crimson-bb.state", "/private/var/tmp/bgmtl-bb.state")
+#define BB_LIBDIR "/usr/local/lib/crimson"
 
 static void bb_off(const char *why)
 {
@@ -234,7 +240,7 @@ static int metal_mode(void)
 	int alive = 1;
 	if (stat(BB_ARM, &st) != 0 || stat(BB_OFF, &st) == 0)
 		return 0;
-	if (!readable(BB_LIBDIR, "bgmtl-inject.dylib") || !readable(BB_LIBDIR, "libbgair.dylib") || !readable(BB_LIBDIR, "libdrm.2.dylib"))
+	if (!readable(BB_LIBDIR, "crimson-inject.dylib") || !readable(BB_LIBDIR, "libturnip.dylib") || !readable(BB_LIBDIR, "libdrm.2.dylib"))
 		return 0;
 	boot_uuid(boot, sizeof boot);
 	FILE *f = fopen(BB_STATE, "r");
@@ -274,7 +280,7 @@ int main(int argc, char **argv)
 
 	if (metal_mode()) {
 		struct stat st;
-		setenv("DYLD_INSERT_LIBRARIES", BB_LIBDIR "/bgmtl-inject.dylib", 1);
+		setenv("DYLD_INSERT_LIBRARIES", BB_LIBDIR "/crimson-inject.dylib", 1);
 		setenv("BGMTL_BB", "1", 1);
 		if (stat(LOG_PATH, &st) == 0 && st.st_size > (1 << 20))
 			unlink(LOG_PATH);
@@ -282,7 +288,7 @@ int main(int argc, char **argv)
 		if (fd >= 0) {
 			dup2(fd, 2);
 			close(fd);
-			fprintf(stderr, "bgl-launch: Metal mode: injecting %s/bgmtl-inject.dylib (Chlorophyll)\n", BB_LIBDIR);
+			fprintf(stderr, "bgl-launch: Metal mode: injecting %s/crimson-inject.dylib (Crimson)\n", BB_LIBDIR);
 		}
 		argv[0] = (char *)REAL_PATH;
 		execv(REAL_PATH, argv);
@@ -299,7 +305,7 @@ int main(int argc, char **argv)
 		snprintf(lib, sizeof lib, "%s/OpenGLES.framework/OpenGLES", LIBDIR);
 		setenv("DYLD_INSERT_LIBRARIES", lib, 1);
 		if (!strcmp(mode, "soft"))
-			setenv("SWEET_GPU", "0", 1);
+			setenv("BERGAMOTA_GPU", "0", 1);
 		{   /* the render-server hook of the shim (ca_server_hook.m): on unless bglhook=0 (boot-arg) or "nohook" in the marker */
 			char hv[16] = "";
 			if (!g_marker_nohook && !(has_arg(args, "bglhook", hv, sizeof hv) && !strcmp(hv, "0")))
@@ -309,7 +315,7 @@ int main(int argc, char **argv)
 		if ((has_arg(args, "bgldebug", dbg, sizeof dbg) && !strcmp(dbg, "1")) || g_marker_debug) {
 			debug_on = 1;
 			setenv("EAGL_SHIM_DEBUG", g_marker_frames ? "2" : "1", 1);
-			setenv("SWEET_GPU_DEBUG", "1", 1);
+			setenv("BERGAMOTA_GPU_DEBUG", "1", 1);
 			setenv("MESA_DEBUG", "1", 1);   /* GL errors and shader compile/link failures on stderr */
 		}
 		if (g_marker_syncall) setenv("BGL_SYNC_ALL", "1", 1);

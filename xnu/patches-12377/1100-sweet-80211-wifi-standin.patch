@@ -241,7 +241,7 @@ index 0000000000000000000000000000000000000000..315c0ec37243967622bd15a804c597b5
 +		return s8_reply(req, &v, sizeof(v));
 +	}
 +	case IOC_DRIVER_VERSION:
-+		return s8_reply_string(req, "Bergamota sweet80211 1 (null backend)");
++		return s8_reply_string(req, "Sweet sweet80211 1 (null backend)");
 +	case IOC_HARDWARE_VERSION:
 +		return s8_reply_string(req, "Qualcomm WCN3990");
 +	case IOC_POWER: {

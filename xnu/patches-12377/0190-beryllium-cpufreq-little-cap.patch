@@ -67,7 +67,7 @@ index f2f409f1617212a6e6c42ca8f96c6eadf18b46a9..954b5fc46e57e76a50652270c1dba516
 + * SMP bring-up). All logs start with "SWEET CPUFREQ:".
 + *
 + * sysctl kern.sweet_cpufreq (read-only string, stable format "v1", for the
-+ * Bergamota metrics panel). Lines are separated by '\n'; each line is a
++ * Sweet metrics panel). Lines are separated by '\n'; each line is a
 + * sequence of space-separated key=value words:
 + *   line 1:  sweet_cpufreq v1 mode=<gov|fixed|off> period_ms=<sample period>
 + *   line 2:  cluster0 name=A55 cpus=0-3 state=<applied|off|skipped|pending>

@@ -1,0 +1,32 @@
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp	2026-12-21 00:17:27.645052500 +0100
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp	2026-12-21 00:17:27.754575300 +0100
+@@ -527,6 +527,7 @@
+ 	bool          blStep(int dir);
+ 	bool          blSet(bool on);   /* 0242: the backlight straight to iOS's state (no ramp), retried; false: it did not take */
+ 	bool          fBlOffFailed;     /* 0242: this power-off could not darken the WLED: black frame instead, for this off only */
++	bool          fBlZero;          /* 1145: iOS set brightness 0 = lock/sleep: backlight off until it asks for more */
+ 	/* 0243: brightness iOS asked for through AppleARMBacklight (0..4095), and the one written; applied on the vsync timer */
+ 	uint32_t      fBlReq, fBlReqApplied;
+ 	AppleARMBacklight *fBacklight;
+@@ -1109,10 +1110,20 @@
+ 	if (fb->fZc) {
+ 		fb->zcPoll();
+ 	}
+-	if (fb->fBlOK && fb->fBlPos != SWEET_FB_BL_STEPS && !dirty) {
++	if (fb->fBlOK && fb->fBlPos != SWEET_FB_BL_STEPS && !dirty && !fb->fBlZero) {
+ 		(void)fb->blSet(true);     /* 0242: back on: the latest frame is up, light the panel in one step */
+ 	}
+ 	uint32_t req = __atomic_load_n(&fb->fBlReq, __ATOMIC_ACQUIRE);
++	if (fb->fBlOK && req != fb->fBlReqApplied && (req & 0xfffu) == 0) {
++		/* 1145: iOS locks by setting brightness 0 and may never send RequestPowerChange(0): the screen only dimmed (the
++		 * 16 floor below). Zero is off; any later level lights it again. */
++		if (fb->fBlPos == 0 || fb->blSet(false)) {
++			fb->fBlZero = true;
++			fb->fBlReqApplied = req;
++		}
++	} else if (fb->fBlOK && fb->fBlZero && req != fb->fBlReqApplied) {
++		fb->fBlZero = false;    /* the next vsync lights it (the line above), then the level below applies */
++	}
+ 	if (fb->fBlOK && req != fb->fBlReqApplied && fb->fBlPos == SWEET_FB_BL_STEPS) {
+ 		/* 0243: iOS's brightness, on both WLED strings (the floor keeps the panel readable: 0 is iOS's "off", which is
+ 		 * RequestPowerChange's job) */

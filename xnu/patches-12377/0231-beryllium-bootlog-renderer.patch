@@ -7,9 +7,9 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
 +/*
-+ * Bergamota boot log (boot-arg -v). The loader starts the kernel in graphics mode (v_display=1), where xnu's text
++ * Sweet boot log (boot-arg -v). The loader starts the kernel in graphics mode (v_display=1), where xnu's text
 + * console never draws, so this is a text renderer of its own: a thread call drains the console ring (sweet_log_copy:
-+ * every printf and kprintf) every 33 ms and draws the lines over the dimmed Bergamota logo, ISO font scaled 2x
++ * every printf and kprintf) every 33 ms and draws the lines over the dimmed Sweet logo, ISO font scaled 2x
 + * (boot-arg sweetbootlog_scale=1..4), with a drop shadow, coloured by severity, newest line at the bottom.
 + * Below the notch a fixed header shows the time since boot and the battery (SweetBattery's percent and current).
 + * It only draws until the GUI presents its first frame (sweet_bootlog_stop, from AppleCLCD); it never mutes the
@@ -23,7 +23,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
 +#define BL_MAXROWS      200
 +#define BL_TOP_MARGIN   112             /* the Poco F1 notch */
 +#define BL_HEADER_PAD   12              /* above and below the header text */
-+/* tools/identity: a lime header band with ink text; paper-coloured lines on black, Bergamota's own in lime */
++/* tools/identity: a lime header band with ink text; paper-coloured lines on black, Sweet's own in lime */
 +#define BL_COL_HEADER   0x00d7e98a      /* header band: the lime ground */
 +#define BL_COL_HDR_INK  0x00161616
 +#define BL_COL_HDR_DIM  0x005d6638      /* ink at 55 % over the lime */
@@ -34,7 +34,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
 +#define BL_COL_TEXT     0x00f4f3ec      /* paper */
 +#define BL_COL_ERROR    0x00ff7a66
 +#define BL_COL_WARN     0x00f2c14e
-+#define BL_COL_OURS     0x00d7e98a      /* Bergamota's own drivers (sweet*, beryllium, Rootstock): the lime */
++#define BL_COL_OURS     0x00d7e98a      /* Sweet's own drivers (sweet*, beryllium, Rootstock): the lime */
 +
 +static char             bl_text[BL_MAXROWS][BL_MAXCOLS];
 +static uint8_t          bl_len[BL_MAXROWS];
@@ -77,7 +77,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
 +	if (bl_has(t, n, "warn") || bl_has(t, n, "timeout") || bl_has(t, n, "timed out")) {
 +		return BL_COL_WARN;
 +	}
-+	if (bl_has(t, n, "sweet") || bl_has(t, n, "beryllium") || bl_has(t, n, "bergamota") || bl_has(t, n, "rootstock")) {
++	if (bl_has(t, n, "sweet") || bl_has(t, n, "beryllium") || bl_has(t, n, "sweet") || bl_has(t, n, "rootstock")) {
 +		return BL_COL_OURS;
 +	}
 +	return BL_COL_TEXT;
@@ -149,7 +149,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
 +	}
 +}
 +
-+/* "Bergamota   verbose boot          12.345 s   84%  +412 mA", the right part flush with the log's right edge */
++/* "Sweet   verbose boot          12.345 s   84%  +412 mA", the right part flush with the log's right edge */
 +static void
 +bl_draw_header(void)
 +{
@@ -162,7 +162,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
 +	int rn = 0;
 +
 +	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-+	bl_put_str(t, cols, &n, bl_cols, "BERGAMOTA", BL_COL_HDR_INK);
++	bl_put_str(t, cols, &n, bl_cols, "SWEET", BL_COL_HDR_INK);
 +	bl_put_str(t, cols, &n, bl_cols, "  verbose boot", BL_COL_HDR_DIM);
 +
 +	snprintf(num, sizeof(num), "%llu.%03llu s", ns / 1000000000ull, (ns / 1000000ull) % 1000ull);

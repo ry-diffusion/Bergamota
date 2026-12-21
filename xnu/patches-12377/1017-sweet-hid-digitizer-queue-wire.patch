@@ -1,4 +1,4 @@
-From: Bergamota
+From: Sweet
 Subject: [PATCH] sweet: queued digitizer events in iOS 26's 160-byte layout (createBytes stays legacy)
 
 ---

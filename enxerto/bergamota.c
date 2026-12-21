@@ -100,7 +100,7 @@ static const char *cmdline_opt(uintptr_t dtb, const char *key)
 	return 0;
 }
 
-#define RR_BERGAMOTA	0x42455247U	/* 'BERG': written by the kernel for `sweetreboot bergamota` */
+#define RR_BERGAMOTA	0x42455247U	/* 'BERG': written by the kernel for `bergamotareboot bergamota` */
 
 static char entry_why[16];	/* an array: a static string pointer would need an ABS64 relocation */
 

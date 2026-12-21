@@ -1,0 +1,51 @@
+beryllium: Bluetooth next to Wi-Fi
+
+sweetbt=1 was ignored unless sweetwlan=2, so a Wi-Fi boot (sweetwlan=5) had no
+com.apple.uart.bluetooth: bluetoothd aborted and audiomxd looped on its XPC name.
+Run the BT UART stage in its own thread, 60 s after the Wi-Fi stage starts.
+
+diff --git a/bsd/dev/beryllium_wlan.c b/bsd/dev/beryllium_wlan.c
+index 16eb4b9..ad248a5 100644
+--- a/bsd/dev/beryllium_wlan.c
++++ b/bsd/dev/beryllium_wlan.c
+@@ -9473,6 +9473,18 @@ out_clocks:
+ 
+ /* ---------------------------------------------------------------- thread */
+ 
++/* sweetbt=1 next to Wi-Fi: the BT UART stage gets its own thread, after the modem bring-up. */
++static void
++wl_bt_thread(void *arg, wait_result_t wr)
++{
++	(void)arg;
++	(void)wr;
++	wl_sleep(60u * 1000u);
++	wl_bt();
++	(void)thread_terminate(current_thread());
++	thread_block(THREAD_CONTINUE_NULL);
++}
++
+ static void
+ wl_thread(void *arg, wait_result_t wr)
+ {
+@@ -9490,6 +9502,10 @@ wl_thread(void *arg, wait_result_t wr)
+ 	} else if (wl.stage == 3) {
+ 		wl_inventory();
+ 	} else if (wl.stage == 4 || wl.stage == 5) {
++		thread_t bt_thread;
++		if (wl.bt_hci && kernel_thread_start(wl_bt_thread, NULL, &bt_thread) == KERN_SUCCESS) {
++			thread_deallocate(bt_thread);
++		}
+ 		wl_mss();
+ 	}
+ out:
+@@ -9525,8 +9541,8 @@ beryllium_wlan_init(void)
+ 	(void)PE_parse_boot_argn("sweetbtsk", &wl.bt_sk, sizeof(wl.bt_sk));             /* 1: also register com.apple.uart.sk.bluetooth */
+ 	(void)PE_parse_boot_argn("sweetbtlog", &wl.bt_log, sizeof(wl.bt_log));
+ 	(void)PE_parse_boot_argn("sweetbtaddr", &wl.bt_setaddr, sizeof(wl.bt_setaddr));
+-	if (wl.bt_hci && stage != 2) {
+-		printf("SWEET BT: sweetbt=1 needs sweetwlan=2 (the BT stage): ignored\n");
++	if (wl.bt_hci && stage != 2 && stage != 4 && stage != 5) {
++		printf("SWEET BT: sweetbt=1 needs sweetwlan=2, 4 or 5: ignored\n");
+ 		wl.bt_hci = 0;
+ 	}
+ 	wl.bt_nvmdelay = 10;            /* ms after the NVM; Linux: 0 (10 ms only between patch and NVM) */

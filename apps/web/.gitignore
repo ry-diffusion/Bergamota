@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.wrangler/
+.impeccable/preview/
+.impeccable/mocks/
+src/patcher/renegade.wasm
+src/manage/berga.wasm
+public/tools/

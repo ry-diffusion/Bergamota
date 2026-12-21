@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Renegade target profiles: which iOS build the root is made from. RENEGADE_TARGET selects one (default ios26).
+"""Renegade target profiles: which iOS build the root is made from. RENEGADE_TARGET selects one (default ios18, the target again since 2026-11-26).
   python3 tools/renegade/targets.py [KEY]     prints the current profile, or one value (for the shell scripts)
 
 ios26  iOS 26.6.2 (23G90) for iPhone12,1 (iPhone 11, N104AP): docs/IOS26_FEASIBILITY.md. 26.7.1 is OTA-only
@@ -25,10 +25,14 @@ TARGETS = {
         work='research/ios18',
         board='N841',
         adt_target='D22',
-        adt='../ios-beryllium/shim/out/beryllium-hi-3x.adt'),
+        # tools/mkadt.py enxerto/out/beryllium-hi-2x-xr.adt --board beryllium --highmem --display-scale 2 --identity d22ap --points 414x896
+        # (the XR's own geometry, 828x1792: 375x812 @2x is no real iPhone and UIKit shows the red rdar:45025538 status bar; also run
+        # tools/mg-artwork-xr.sh once per root so MobileGestalt's artwork traits say @2x/1792), then
+        # tools/adt-gpufw.py IN OUT --fw research/gpu-fw --zap research/gpu-fw/zap (linux-firmware a630_gmu/sqe, sdm845-mainline a630_zap)
+        adt='enxerto/out/beryllium-hi-2x-xr-gpufw.adt'),
 }
 
-NAME = os.environ.get('RENEGADE_TARGET', 'ios26')
+NAME = os.environ.get('RENEGADE_TARGET', 'ios18')
 if NAME not in TARGETS:
     sys.exit(f'RENEGADE_TARGET={NAME}: unknown (have {", ".join(TARGETS)})')
 T = dict(TARGETS[NAME], name=NAME)

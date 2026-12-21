@@ -8,7 +8,7 @@
 --del KEY removes every argument KEY or KEY=value, --add ARG appends ARG (replacing an existing KEY=...). The command line
 field is the 608-byte `cmdline` of the payload (tools/mkpayload.py layout, offset 0x48 from the "SWEETXNU" magic).
 Examples (docs/GPU_EAGL.md):
-  shim-boot-gles-soft.img = shim-boot-ios18-fixvar-dma.img --del sweetfixvar --add bglrender=soft
+  shim-boot-gles-soft.img = shim-boot-ios18-fixvar-dma.img --del bergamotafixvar --add bglrender=soft
   shim-boot-gles-gpu.img  = the gpu-kernel 8d boot image                     --add bglrender=1
 """
 import argparse, sys

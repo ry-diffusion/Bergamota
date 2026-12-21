@@ -8,7 +8,7 @@ index 4a2c43a9b2b7fafc47bba02160a984aaf47f76c9..682943460b620105c58864d2796a8ee2
   * Stage 1 (sweet80211=1) has a null backend: the radio "powers on", a scan finds nothing,
 - * transmitted packets are dropped. Every ioctl type is logged once per direction
 + * transmitted packets are dropped. Stage 2 (sweet80211=2) adds one synthetic open network,
-+ * "Bergamota-test" on channel 6, to every scan (joining it fails: no radio). Every ioctl type is logged once per direction
++ * "Sweet-test" on channel 6, to every scan (joining it fails: no radio). Every ioctl type is logged once per direction
   * ("SWEET 80211: get type 12 (len 1316) -> 0"), so a boot shows what wifid asks for. The
   * WCN3990 backend (docs/WIFI_BT_PLAN.md) plugs in behind sweet80211_power/scan later.
   *
@@ -58,7 +58,7 @@ index 4a2c43a9b2b7fafc47bba02160a984aaf47f76c9..682943460b620105c58864d2796a8ee2
 +static int
 +s8_fake_result(struct sweet80211_req *req)
 +{
-+	static const char ssid[] = "Bergamota-test";
++	static const char ssid[] = "Sweet-test";
 +	static const uint8_t rates[] = { 1, 2, 5, 6, 9, 11, 12, 18, 24, 36, 48, 54 };
 +	struct s8_scan_result *r;
 +	int err;

@@ -1,0 +1,55 @@
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp	2026-12-19 21:28:20.739000200 +0100
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp	2026-12-19 21:28:34.357369200 +0100
+@@ -843,21 +843,32 @@
+ 			if (blsvc && (fBacklight = OSTypeAlloc(AppleARMBacklight)) != NULL && fBacklight->init() && fBacklight->attach(this)) {
+ 				fBacklight->fFB = this;
+ 				fBacklight->setProperty("backlight-control", true);
+-				OSDictionary *dp = OSDictionary::withCapacity(1), *br = OSDictionary::withCapacity(3);
+-				if (dp && br) {
+-					OSNumber *mn = OSNumber::withNumber(0ULL, 32), *mx = OSNumber::withNumber(4095ULL, 32),
+-					    *va = OSNumber::withNumber((unsigned long long)(fBlRaw[0] & 0xfff), 32);
+-					br->setObject("min", mn);
+-					br->setObject("max", mx);
+-					br->setObject("value", va);
+-					OSSafeReleaseNULL(mn);
+-					OSSafeReleaseNULL(mx);
+-					OSSafeReleaseNULL(va);
+-					dp->setObject("brightness", br);
++				/* 1133: the three ranges and properties lxsc-zk/polaris-ios26 (iOS 26.5, SDM845, MIT) publishes */
++				OSDictionary *dp = OSDictionary::withCapacity(3);
++				if (dp) {
++					static const struct { const char *key; uint32_t mn, mx, val; } r[3] = {
++						{ "brightness", 6, 2047, 2047 }, { "BrightnessMilliNits", 2000, 500000, 500000 },
++						{ "BrightnessMicroAmps", 0, 100000, 25000 } };
++					for (unsigned i = 0; i < 3; i++) {
++						OSDictionary *d = OSDictionary::withCapacity(3);
++						OSNumber *mn = OSNumber::withNumber((uint64_t)r[i].mn, 32), *mx = OSNumber::withNumber((uint64_t)r[i].mx, 32),
++						    *va = OSNumber::withNumber((uint64_t)r[i].val, 32);
++						if (d && mn && mx && va) {
++							d->setObject("min", mn);
++							d->setObject("max", mx);
++							d->setObject("value", va);
++							dp->setObject(r[i].key, d);
++						}
++						OSSafeReleaseNULL(mn);
++						OSSafeReleaseNULL(mx);
++						OSSafeReleaseNULL(va);
++						OSSafeReleaseNULL(d);
++					}
+ 					fBacklight->setProperty("IODisplayParameters", dp);
+ 				}
+ 				OSSafeReleaseNULL(dp);
+-				OSSafeReleaseNULL(br);
++				fBacklight->setProperty("BuiltIn", true);
++				fBacklight->setProperty("brightness-nits", (uint64_t)(500ULL << 16), 32);
+ 				fBacklight->registerService();
+ 				IOLog("SWEET FB: backlight service published (0243): backlight-control, brightness 0..4095\n");
+ 			}
+@@ -2873,6 +2884,7 @@
+ 		int32_t fx = (int32_t)nits->unsigned32BitValue();
+ 		uint64_t lvl = fx > 0 ? (((uint64_t)fx * 4095ULL) + ((uint64_t)peak << 15)) / ((uint64_t)peak << 16) : 0;
+ 		fFB->blRequest(lvl > 4095 ? 4095 : (uint32_t)lvl);
++		setProperty("brightness-nits", (uint64_t)nits->unsigned32BitValue(), 32);
+ 		return kIOReturnSuccess;
+ 	}
+ 	OSNumber *n = OSDynamicCast(OSNumber, d->getObject("brightness"));

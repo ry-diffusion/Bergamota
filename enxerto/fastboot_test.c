@@ -186,7 +186,7 @@ static int resp_is(int i, const char *s) { return i < n_resp && !strcmp(resp[i],
 static int resp_starts(int i, const char *s) { return i < n_resp && !strncmp(resp[i], s, strlen(s)); }
 
 /* ---- image builders ---- */
-static uint8_t *make_sweet(uint64_t size)
+static uint8_t *make_bergamota(uint64_t size)
 {
 	uint8_t *p = calloc(1, size);
 	memcpy(p, "SWEETXNU", 8);
@@ -1300,7 +1300,7 @@ int main(void)
 	}
 
 	/* download of 5000 bytes in 1000 byte bulk transfers, then boot a raw payload */
-	uint8_t *raw = make_sweet(5000);
+	uint8_t *raw = make_bergamota(5000);
 	reset_fake();
 	boot_expect = raw;
 	cmd("download:00001388"); data(raw, 5000); cmd("boot");
@@ -1314,7 +1314,7 @@ int main(void)
 
 	/* boot.img v0, v2 and v3 wrappers with a SWEETXNU ramdisk */
 	{
-		uint8_t *rd = make_sweet(3000);
+		uint8_t *rd = make_bergamota(3000);
 		static const struct { int hv; uint32_t page; } cfgs[] = { { 0, 2048 }, { 1, 4096 }, { 2, 4096 }, { 3, 4096 }, { 4, 4096 } };
 		for (unsigned i = 0; i < sizeof cfgs / sizeof cfgs[0]; i++) {
 			uint64_t total, off = 0, size = 0;
@@ -1384,7 +1384,7 @@ int main(void)
 
 	/* the maximum size is accepted and filled exactly */
 	{
-		uint8_t *big = make_sweet(DLMAX);
+		uint8_t *big = make_bergamota(DLMAX);
 		reset_fake();
 		data_chunk = 0x30000;
 		cmd("download:00100000"); data(big, DLMAX);

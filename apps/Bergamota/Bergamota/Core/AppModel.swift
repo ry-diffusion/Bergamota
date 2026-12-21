@@ -13,6 +13,7 @@ final class AppModel {
     let remote: RemoteControl
     let tools: PhoneTools
     let flasher: UserdataFlasher
+    let perf: PerformanceMode
     let hooks = ControlPlaneHooks()
 
     init() {
@@ -27,6 +28,7 @@ final class AppModel {
         tools = t
         let f = UserdataFlasher(settings: s, monitor: m)
         flasher = f
+        perf = PerformanceMode(settings: s, monitor: m)
         let q = BootQueue(settings: s, monitor: m, tools: t, flasher: f)
         queue = q
         remote = RemoteControl(settings: s, monitor: m, queue: q, build: build, logs: logs)
@@ -38,6 +40,7 @@ final class AppModel {
         hooks.rebootToFastboot = { [unowned self] in await self.tools.rebootIOS(to: "fastboot").1 }
         hooks.rebootToBergamota = { [unowned self] in await self.tools.rebootIOS(to: "bergamota").1 }
         build.rescan()
+        if DesignPreview.active { DesignPreview.apply(self); return }   // sample states only: no polling, listener or inbox
         monitor.start()
         logs.start()
         remote.start()
