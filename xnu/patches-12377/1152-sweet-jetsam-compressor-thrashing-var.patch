@@ -1,0 +1,13 @@
+diff --git a/osfmk/vm/vm_compressor.c b/osfmk/vm/vm_compressor.c
+index 147488f..8cc7aa1 100644
+--- a/osfmk/vm/vm_compressor.c
++++ b/osfmk/vm/vm_compressor.c
+@@ -2860,6 +2860,8 @@ compressor_needs_to_swap()
+ 	/*
+ 	 * Thrashing detection disabled.
+ 	 */
++	/* 1152: the CONFIG_JETSAM block below (1148) reads this on every target */
++	bool compressor_is_thrashing = false;
+ #else /* (XNU_TARGET_OS_OSX && __arm64__) */
+ 
+ 	bool compressor_is_thrashing = vm_compressor_is_thrashing();
