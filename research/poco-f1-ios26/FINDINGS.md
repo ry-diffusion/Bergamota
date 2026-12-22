@@ -1,0 +1,102 @@
+# POCO F1 (beryllium) running iOS 26: field notes
+
+Work in progress. Measured on one phone, so treat single runs as hints, not proof.
+
+## 1. The kernel casts no memory bandwidth vote (main slowness)
+
+The SDM845 memory system stays at a low operating point unless someone votes for bandwidth.
+On this build nothing does.
+
+| 64 MB memcpy, one big core | without vote | with MC0 + SH0 vote |
+|---|---|---|
+| memcpy | 2.6 GB/s | 8.7 GB/s |
+| memset | 8.8 GB/s | 14.2 GB/s |
+
+Scrolling in Settings went from about 17 to 21 FPS in busy windows (one run).
+
+The vote: one active-set RPMh request with BCM `MC0` (0x50000) and `SH0` (0x5003c, cmd-db address on this phone),
+command `0x6fffffff` (commit, valid, maximum x/y). The idea comes from the Mi 8 (dipper) XNU port, which votes the same BCMs.
+
+`ddrpatch.py` does this as a binary patch of a kernel copy (hooks the first ARC vote of the modem boot and calls
+the existing `rh_cmds`). It is an experiment, not the proper fix. The proper fix would be a few lines in `bsd/dev/sweet_rpmh.c`.
+Addresses in the script are specific to one kernel build.
+
+**Not stable yet.** With the vote on, the phone stopped answering three times (under load with both GPU drivers,
+and once while nearly idle). Without the vote the same stress test passed. Cause unknown; next idea is a lower vote than maximum.
+It is also not confirmed whether the screen froze or only the USB link dropped.
+
+## 2. Building the Metal/GPU driver on Linux (no Mac)
+
+Chlorophyll (Mesa Turnip) builds in WSL Ubuntu with clang 21, lld, the iPhoneOS 16.5 SDK and ldid:
+
+- target `arm64-apple-ios18.0 -march=armv8.2-a+crc` (lld cannot emit arm64e authenticated relocations),
+  then set cpusubtype to arm64e (0x80000002) on **every** dylib and re-sign.
+- pass `-fuse-ld=lld` only when linking, or `-Werror` trips on compile-only steps.
+- `install_name_tool` -> `llvm-install-name-tool`; a tiny `xcrun` stand-in script is enough.
+- Always check the cpusubtype and `dlopen` the libraries from a test binary **before** injecting them into backboardd.
+  A half-relabelled set put the phone into a panic loop. Booting with `sweetgpu=0` plus removing the switch file recovered it.
+
+The locally built driver ran (16 to 17 app launches without a GPU hang without the memory vote). Speed is the same as the CI build.
+
+## 3. Other observations
+
+- Jetsam limits of 6 MB and similar caused constant daemon kill loops; raising limits below 64 MB to 64 MB stopped them.
+- `sweetgpufreq=<digit>` is ignored: `PE_parse_boot_argn` stores a number while the code compares characters.
+  `sweetgpufreq=51` works as level 3 (414 MHz), but the phone froze twice with it (before the memory vote was found).
+
+## Benchmark
+
+`bench.sh`: fresh Settings, ten scroll swipes, frame timing from the driver log, screenshots to prove the content moved.
+It expects the phone on USB networking and the Sweet tools (`sweettouch`, `sweetopen`, `sweetshot`).
+
+## Update 2026-12-16 (late)
+
+- With the memory vote **off**, ten system apps opened one after another with no crash report and no GPU hang (one pass).
+  With the vote on, the user saw apps crash while browsing, so treat the vote as unsafe until a lower level is tested.
+- Several "crash" reports for Settings and Maps are watchdog stackshots ("failed to terminate gracefully after 5.0s"),
+  not crashes. Real aborts seen: speech synthesis (`KonaSynthesizer`) and `MessagesBlastDoorService`.
+- Weather, Maps and App Store were empty simply because Wi-Fi was not joined (no auto-join yet) and Location Services were off.
+- We found no mention of GPS support in the port's documentation.
+- The USB network link does not come back after unplugging the cable; a reboot is needed.
+
+## Update: why apps and the whole UI keep "crashing"
+
+A live log captured while the user was using the phone showed two separate problems:
+
+1. **backboardd aborts after GPU allocations start failing.** The Chlorophyll driver logs `texture refused: Turnip ... would not allocate`
+   (even for 8 KB), the kernel returns `0xe00002be` for `SURFACE_BO`, a render pipeline fails to compile (`VkResult -2`), then `SIGABRT`.
+   On screen: broken graphics, a spinner, then the lock screen. The system writes no crash report for it (`EXC_CORPSE_NOTIFY` fails).
+2. **The HFS+ root is damaged.** `hfs_mark_inconsistent: Runtime corruption detected on iOSRoot` plus a flood of `SWEET HFSINC` messages,
+   most likely after repeated hard freezes. It cannot be checked while mounted read-write, so it has to be done from recovery.
+
+## Update: repairing the HFS+ root from a PC does not work (yet)
+
+- The root volume is HFSX placed directly on `userdata` (24 GiB, starts at offset 0 of the partition).
+  It can be imaged from TWRP (`adb exec-out dd`) and checked/repaired on a PC with `fsck.hfsplus -f -y`
+  (found: 5 bad directory counts, 2 bad free-block counts, 18 overlapped extents, all under /private/var).
+- Writing the repaired blocks back (12 of 6144 4 MiB chunks changed) made the next boot panic early:
+  `init_featureflags exited -- exit reason namespace 2 (dyld) subcode 0x4`. Putting the original volume-header flags and
+  last-mounted-version back did not help. Restoring the original 12 chunks boots normally again.
+  So Linux fsck changes something else that launchd's first process needs; not yet isolated.
+- The backboardd abort is preceded by Turnip refusing small allocations and `SURFACE_BO -> 0xe00002be`.
+  The GPU address space is a fixed 2 GiB with a fixed page-table pool (patch 0237), so exhaustion or a leak of
+  GPU buffers in a long-running backboardd is the main suspect. Next: expose iova usage and leaked-BO counts.
+
+## Update: GPU buffer-handle limit and a runaway daemon
+
+- The kernel's Adreno user client keeps a fixed table of **4096 GEM handles per client** (96 bytes each). backboardd reached
+  exactly 4096 live buffers (only ~206 MB) and then Turnip started refusing allocations and aborted.
+- Binary patch of a kernel copy (27 sites: table alloc/free size, the 10 handle bounds checks, 2 slot-search loops + masks,
+  the close loop) raises it to 16384. The patched kernel boots; backboardd then held 4746 buffers without hitting the cap.
+  (Proper fix: `GEM_MAX 16384` in the driver source.) A rarer crash (SIGSEGV, NULL) still shows up after ~20 min of app churn.
+- `PerfPowerServices` (powerlog) ran at ~99% of one core and flooded the kernel log with filesystem-inconsistency messages;
+  it is disabled through `disabled.plist`. The Jesvi-iOS project (Exynos 990) hit the same family of problem (`aggregated`).
+- The iOS 26 boot image is now flashed to the boot partition, so a normal power-on starts iOS 26.
+
+## Update: the random full-phone freezes
+
+The kernel log's last line before the phone goes silent is `SWEET GPU: SMMU CB1 FAULT: FSR 0x402 FAR 0x0ba8c4b80`.
+Replaying the GEM log (new/close/iova events) shows that address was never inside any buffer (highest address ever mapped was
+0x974e3000), so it is not a use-after-free but a wild GPU access (bad descriptor or an out-of-range shader read/write). The
+context bank terminates the access, but the command processor does not recover and the whole phone stops answering.
+Candidate fix: map every unused page of the 2 GiB GPU window to one scratch page, so wild accesses are harmless.

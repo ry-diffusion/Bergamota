@@ -1,0 +1,23 @@
+--- a/bsd/dev/sweet_80211.c	2026-12-21 00:55:47.188498700 +0100
++++ b/bsd/dev/sweet_80211.c	2026-12-21 00:55:47.307481300 +0100
+@@ -101,6 +101,7 @@
+ #define IOC_COUNTRY_CODE        51
+ #define IOC_SCAN_REQ_MULTIPLE   86
+ #define IOC_HW_SUPPORTED_CHANNELS 254  /* real index table: gaps at 0, 114, 353 */
++#define IOC_RSSI_BOUNDS         106
+ #define IOC_MAX                 640
+ 
+ /* APPLE80211_M_* event codes */
+@@ -603,6 +604,12 @@
+ 		}
+ 		return s8_reply(req, &d, sizeof(d));
+ 	}
++	case IOC_RSSI_BOUNDS: {
++		/* 1146: wifid reads {version, min, max, auto-join threshold}; EOPNOTSUPP left the threshold at 0 and every known
++		 * network was "below minimum RSSI", so nothing auto-joined after boot */
++		int32_t d[4] = { 1, -100, -30, -80 };
++		return s8_reply(req, d, sizeof(d));
++	}
+ 	case IOC_SCAN_RESULT:
+ 		if (s8.stage == 3) {
+ 			return s8_real_result(req, false);

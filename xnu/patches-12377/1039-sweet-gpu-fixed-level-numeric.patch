@@ -1,0 +1,14 @@
+--- a/bsd/dev/sweet_a630.c
++++ b/bsd/dev/sweet_a630.c
+@@ -4192,8 +4192,9 @@
+ 		if (PE_parse_boot_argn("sweetgpufreq", fb, sizeof(fb))) {
+ 			if (fb[0] == 'g') {
+ 				a630_gov = 1;                   /* starts at the lowest level, the governor moves it */
+-			} else if (fb[0] >= '1' && fb[0] <= '9') {
+-				a630_level = (unsigned)MIN((unsigned)(fb[0] - '0'), a630_level_max);
++			} else if ((fb[0] >= '1' && fb[0] <= '9') || (fb[0] >= 1 && fb[0] <= 9)) {
++				/* 1039: PE_parse_boot_argn stores a numeric value as an integer, not as text */
++				a630_level = (unsigned)MIN((unsigned)(fb[0] >= '1' ? fb[0] - '0' : fb[0]), a630_level_max);
+ 			}                                       /* "off": fixed lowest level (default) */
+ 		}
+ 	}
