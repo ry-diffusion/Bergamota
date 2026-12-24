@@ -1,0 +1,21 @@
+diff --git a/bsd/dev/sweet_a630.c b/bsd/dev/sweet_a630.c
+index 7e31964..d81c719 100644
+--- a/bsd/dev/sweet_a630.c
++++ b/bsd/dev/sweet_a630.c
+@@ -3716,8 +3716,15 @@ sweet_gpu_submit(const uint64_t *ib_iova, const uint32_t *ib_dwords, unsigned co
+ 		vm_offset_t b = smmu_base + SMMU_CB(CP_CB);
+ 		uint32_t fsr = gpu_rd(b, SMMU_CB_FSR);
+ 		if (fsr & 0xc00001feu) {
++			/* The fault is seen here after the fact, and sweet_gpu_check_fault() resets and restarts the CP:
++			 * the submissions the fault voided are gone, but this one can still be queued and run on the
++			 * recovered hardware. Dropping it told the client that a submit failed, and Turnip latches that
++			 * as a lost device and never submits again (2026-06-01: SpringBoard's first fault left every later
++			 * frame "submission failed" until it crashed). Only a recovery that did not take costs the submit. */
+ 			(void)sweet_gpu_check_fault();
+-			return 0;
++			if (!sweet_gpu_ready()) {
++				return 0;
++			}
+ 		}
+ 		if (fsr) {
+ 			gpu_wr(b, SMMU_CB_FSR, fsr);    /* stale status bits (0x400 from boot) */

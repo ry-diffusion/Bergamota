@@ -1,0 +1,153 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index a67001b..4e67865 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -269,6 +269,8 @@ class AppleCLCD : public IOMobileFramebuffer {
+ 	IOWorkLoop         *fWorkLoop;
+ 	IOTimerEventSource *fVsync;
+ 	uint64_t            fVsyncCount;
++	uint64_t            fNextVsyncAbs;  /* 1150: when the next real vsync tick is due while quick polls run */
++	bool                fQuick, fQuickEnable;
+ 
+ 	static void vsyncFired(OSObject *owner, IOTimerEventSource *sender);
+ 	static void swapFired(OSObject *owner, IOTimerEventSource *sender);
+@@ -794,6 +796,11 @@ AppleCLCD::start(IOService *provider)
+ 			{
+ 				int ss = 1, va = 1, depth = 2;
+ 				PE_parse_boot_argn("sweetfb_swapdepth", &depth, sizeof(depth));
++				{
++					int qp = 1;
++					PE_parse_boot_argn("sweetfb_quickpoll", &qp, sizeof(qp));
++					fQuickEnable = qp != 0;
++				}
+ 				fSwapDepth = depth <= 1 ? 1 : 2;
+ 				int sc = 0;
+ 				PE_parse_boot_argn("sweetfb_scancopy", &sc, sizeof(sc));
+@@ -1001,8 +1008,19 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ {
+ 	AppleCLCD *fb = (AppleCLCD *)owner;
+ 	uint64_t now = mach_absolute_time();
+-	uint64_t count = ++fb->fVsyncCount;
+-	fb->fSt.ticks++;
++	/*
++	 * 1150: a frame held back by the GPU/submit gate used to wait for the NEXT vsync tick (up to 16.7 ms) even if the GPU
++	 * finished a millisecond later: with a swap every frame that is half the frames late (gpu_holds ~ swaps). While a frame
++	 * is blocked the timer now fires every ~1 ms as a quick poll: no vsync notification, no counters, only the flush attempt.
++	 * The real tick keeps its own schedule (fNextVsyncAbs). sweetfb_quickpoll=0 turns it off.
++	 */
++	uint64_t slack;
++	nanoseconds_to_absolutetime(300 * NSEC_PER_USEC, &slack);
++	bool quick = fb->fQuick && now + slack < fb->fNextVsyncAbs;
++	uint64_t count = quick ? fb->fVsyncCount : ++fb->fVsyncCount;
++	if (!quick) {
++		fb->fSt.ticks++;
++	}
+ 	/*
+ 	 * 0216: with sweetfb_vsyncalign the notification carries the time of the latest panel vsync that SwapWait saw (the
+ 	 * MDP latch, a real vsync of the panel) projected forward by whole periods, and the timer is re-armed for the next
+@@ -1010,7 +1028,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 	 */
+ 	uint64_t stamp = now;
+ 	uint32_t nextUS = fb->fVsyncUS;
+-	if (fb->fVsyncAlign) {
++	if (!quick && fb->fVsyncAlign) {
+ 		uint64_t ph = __atomic_load_n(&fb->fPhaseAbs, __ATOMIC_ACQUIRE);
+ 		if (fb->fPeriodAbs == 0) {
+ 			nanoseconds_to_absolutetime((uint64_t)fb->fVsyncUS * 1000, &fb->fPeriodAbs);
+@@ -1035,40 +1053,42 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		}
+ 		fb->fLastStamp = stamp;
+ 	}
+-	uint64_t values[6] = {
+-		(uint32_t)count, (uint32_t)(count >> 32),
+-		(uint32_t)stamp, (uint32_t)(stamp >> 32),
+-		0, 0,
+-	};
++	if (!quick) {
++		uint64_t values[6] = {
++			(uint32_t)count, (uint32_t)(count >> 32),
++			(uint32_t)stamp, (uint32_t)(stamp >> 32),
++			0, 0,
++		};
+ 
+-	IOLockLock(fb->fLock);
+-	for (unsigned int i = 0; i < fb->fClients->getCount(); i++) {
+-		IOMobileFramebufferUserClient *client =
+-		    (IOMobileFramebufferUserClient *)fb->fClients->getObject(i);
+-		client->notify(SWEET_FB_NOTIFY_VSYNC, values, 6);
+-	}
+-	if (fb->fPowerOff) {
+-		/*
+-		 * Backlight ramp down (WLED over SPMI), one step per vsync; if that
+-		 * is not possible, or a write is refused, the screen goes black in a
+-		 * single memset (the old 6-step pixel fade rewrote the 10 MB
+-		 * write-combined framebuffer every step and painted in bands).
+-		 */
+-		/*
+-		 * 0242: iOS owns the power state and this follows it on the next vsync, with no fade of its own (iOS dims
+-		 * before it asks). The old 12-step ramp raced iOS's own off/on (an "on" arriving mid-ramp), and one bad SPMI
+-		 * read-back during it switched the backlight path off for the rest of the boot (screen "off" but lit).
+-		 */
+-		IOLockUnlock(fb->fLock);
+-		if (fb->fBlOK && fb->fBlPos != 0 && !fb->fBlOffFailed && !fb->blSet(false)) {
+-			fb->fBlOffFailed = true;
++		IOLockLock(fb->fLock);
++		for (unsigned int i = 0; i < fb->fClients->getCount(); i++) {
++			IOMobileFramebufferUserClient *client =
++			    (IOMobileFramebufferUserClient *)fb->fClients->getObject(i);
++			client->notify(SWEET_FB_NOTIFY_VSYNC, values, 6);
+ 		}
+-		if ((!fb->fBlOK || fb->fBlOffFailed) && !fb->fBlackDone) {
+-			fb->fBlackDone = true;
+-			fb->blackout();
++		if (fb->fPowerOff) {
++			/*
++			 * Backlight ramp down (WLED over SPMI), one step per vsync; if that
++			 * is not possible, or a write is refused, the screen goes black in a
++			 * single memset (the old 6-step pixel fade rewrote the 10 MB
++			 * write-combined framebuffer every step and painted in bands).
++			 */
++			/*
++			 * 0242: iOS owns the power state and this follows it on the next vsync, with no fade of its own (iOS dims
++			 * before it asks). The old 12-step ramp raced iOS's own off/on (an "on" arriving mid-ramp), and one bad SPMI
++			 * read-back during it switched the backlight path off for the rest of the boot (screen "off" but lit).
++			 */
++			IOLockUnlock(fb->fLock);
++			if (fb->fBlOK && fb->fBlPos != 0 && !fb->fBlOffFailed && !fb->blSet(false)) {
++				fb->fBlOffFailed = true;
++			}
++			if ((!fb->fBlOK || fb->fBlOffFailed) && !fb->fBlackDone) {
++				fb->fBlackDone = true;
++				fb->blackout();
++			}
++			sender->setTimeoutUS(nextUS);
++			return;
+ 		}
+-		sender->setTimeoutUS(nextUS);
+-		return;
+ 	}
+ 	bool flush = fb->fDirty && (count % fb->fFlushTicks) == 0 && fb->submitGateOpen(mach_absolute_time()) &&
+ 	    fb->gpuGateOpen(mach_absolute_time());
+@@ -1129,6 +1149,22 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 	sweet_hold_release(taken);      /* copied: CA may render into them again */
+ 	fb->statsTick(now);
+ 	fb->hudTick(now);
++	if (!quick) {
++		uint64_t d;
++		nanoseconds_to_absolutetime((uint64_t)nextUS * NSEC_PER_USEC, &d);
++		fb->fNextVsyncAbs = now + d;
++	}
++	fb->fQuick = false;
++	if (fb->fQuickEnable && dirty) {
++		/* a frame is still waiting (gate closed): look again in 1 ms, but never past the next real tick */
++		uint32_t rem = (uint32_t)sweet_abs_us(fb->fNextVsyncAbs > now ? fb->fNextVsyncAbs - now : 0);
++		if (rem > 1300) {
++			fb->fQuick = true;
++			nextUS = 1000;
++		} else {
++			nextUS = rem < 200 ? 200 : rem;
++		}
++	}
+ 	sender->setTimeoutUS(nextUS);
+ }
+ 

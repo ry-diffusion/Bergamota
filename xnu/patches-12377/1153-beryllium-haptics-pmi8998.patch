@@ -1,0 +1,298 @@
+diff --git a/bsd/dev/sweet_haptic.c b/bsd/dev/sweet_haptic.c
+new file mode 100644
+--- /dev/null
++++ b/bsd/dev/sweet_haptic.c
+@@ -0,0 +1,216 @@
++/*
++ * Poco F1 (beryllium) PMI8998 haptics (SPMI SID 3, peripheral 0xc0, type 0x15
++ * subtype 0x09): the LRA motor driver, ported from the register sequence of
++ * napca/hakios-beryllium's drivers/board/haptic.c (same device, same PMIC).
++ *
++ * This is deliberately the minimal subset: identify the peripheral, run the
++ * stock "short buffer" LRA config once, then expose one knob to fire a single
++ * bounded tap. No PCM endpoint, no per-touch wiring yet -- that is the next
++ * step once a tap is confirmed to actually buzz.
++ *
++ * ponytail: vmax_mv/period_us are NOT a real per-device calibration (we have
++ * no beryllium-specific LRA resonance/overdrive data, and hakios-beryllium's
++ * own comment warns against reusing a sibling device's calibration for this
++ * peripheral). Defaults here are deliberately conservative (low voltage) so a
++ * wrong guess is weak, not an overdrive; sweethaptic_vmax_mv=/sweethaptic_period_us=
++ * boot-args are the calibration knob once a real tap is confirmed to work at all.
++ *
++ * Control: root-only sysctl kern.sweet_haptic_tap=<1-80> (ms) fires one bounded
++ * tap; kern.sweet_haptic_ready (read-only) reports whether config succeeded.
++ */
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/sysctl.h>
++#include <sys/errno.h>
++#include <kern/clock.h>
++#include <kern/thread.h>
++#include <machine/machine_routines.h>
++#include <pexpert/pexpert.h>
++#include "sweet_spmi.h"
++#include "sweet_board.h"
++
++extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
++
++#define HAP_SID                 3u
++#define HAP_PERIPH              0xc0u
++#define HAP_ADDR(reg)           ((HAP_PERIPH << 8) | (reg))
++
++#define HAP_REG_IDENTITY_TYPE   0x04u
++#define HAP_REG_IDENTITY_SUB    0x05u
++#define HAP_REG_STATUS          0x0au
++#define HAP_REG_EN_CTL1         0x46u
++#define HAP_REG_EN_CTL2         0x48u
++#define HAP_REG_CFG1            0x4cu
++#define HAP_REG_CFG2            0x4du
++#define HAP_REG_SEL             0x4eu
++#define HAP_REG_LRA_AUTO_RES    0x4fu
++#define HAP_REG_VMAX_CFG        0x51u
++#define HAP_REG_ILIM_CFG        0x52u
++#define HAP_REG_SC_DEB          0x53u
++#define HAP_REG_RATE_CFG1       0x54u
++#define HAP_REG_RATE_CFG2       0x55u
++#define HAP_REG_BRAKE           0x5cu
++#define HAP_REG_REPEAT          0x5eu
++#define HAP_REG_SAMPLE          0x60u
++#define HAP_REG_PLAY            0x70u
++#define HAP_REG_SEC_ACCESS      0xd0u
++#define HAP_REG_TEST2           0xe3u
++
++static bool sh_ready, sh_broken;
++static uint32_t sh_vmax_mv = 1500, sh_period_us = 5882; /* ~170 Hz LRA, low voltage: see ponytail note above */
++
++static bool
++sh_put(unsigned reg, uint8_t val)
++{
++	uint8_t buf[1] = { val };
++	if (reg > HAP_REG_SEC_ACCESS &&
++	    sweet_spmi_write(HAP_SID, HAP_ADDR(HAP_REG_SEC_ACCESS), (uint8_t[]){ 0xa5 }, 1) != 0) {
++		return false;
++	}
++	return sweet_spmi_write(HAP_SID, HAP_ADDR(reg), buf, 1) == 0;
++}
++
++/* Preserve reserved bits (read-modify-write); the whitelist in sweet_spmi.c
++ * covers exactly the registers this file touches, nothing else on SID 3. */
++static bool
++sh_update(unsigned reg, uint8_t mask, uint8_t val)
++{
++	uint8_t old = 0;
++	if (sweet_spmi_read(HAP_SID, HAP_ADDR(reg), &old) != 0) {
++		return false;
++	}
++	return sh_put(reg, (uint8_t)((old & ~mask) | (val & mask)));
++}
++
++static bool
++sh_status(uint8_t *status)
++{
++	if (sweet_spmi_read(HAP_SID, HAP_ADDR(HAP_REG_STATUS), status) != 0 || (*status & 8)) {
++		return false;
++	}
++	return true;
++}
++
++static bool
++sh_config(void)
++{
++	unsigned rate = sh_period_us / 5;
++
++	if (sh_vmax_mv < 116) {
++		sh_vmax_mv = 116;
++	}
++	if (sh_vmax_mv > 2812) {
++		sh_vmax_mv = 2812;
++	}
++	if (!sh_put(HAP_REG_PLAY, 0) ||
++	    !sh_update(HAP_REG_EN_CTL1, 0x80, 0) ||
++	    !sh_update(HAP_REG_TEST2, 0x80, 0) ||
++	    !sh_update(HAP_REG_CFG1, 1, 0) ||
++	    !sh_update(HAP_REG_LRA_AUTO_RES, 0x7f, 0x24) ||
++	    !sh_update(HAP_REG_SEL, 0x30, 0x10) ||
++	    !sh_update(HAP_REG_VMAX_CFG, 0x7e, (uint8_t)(((sh_vmax_mv + 58) / 116) << 1)) ||
++	    !sh_update(HAP_REG_ILIM_CFG, 1, 1) ||
++	    !sh_update(HAP_REG_SC_DEB, 7, 1) ||
++	    !sh_update(HAP_REG_CFG2, 1, 0) ||
++	    !sh_update(HAP_REG_RATE_CFG1, 0xff, (uint8_t)(rate & 255)) ||
++	    !sh_update(HAP_REG_RATE_CFG2, 15, (uint8_t)(rate >> 8)) ||
++	    !sh_update(HAP_REG_EN_CTL2, 1, 1) ||
++	    !sh_update(HAP_REG_BRAKE, 0xff, 0xff) ||
++	    !sh_update(HAP_REG_REPEAT, 0x73, 0)) {
++		return false;
++	}
++	printf("SWEET HAPTIC: configured (vmax %u mV, rate %u)\n", sh_vmax_mv, rate);
++	return true;
++}
++
++static void
++sh_tap(uint32_t ms)
++{
++	uint8_t status = 0;
++
++	if (!sh_ready || sh_broken || ms == 0) {
++		return;
++	}
++	if (ms > 80) {
++		ms = 80;
++	}
++	if (!sh_status(&status) ||
++	    !sh_update(HAP_REG_TEST2, 0x80, 0) ||
++	    !sh_update(HAP_REG_EN_CTL1, 0x80, 0x80) || !sh_put(HAP_REG_PLAY, 0x80u)) {
++		(void)sh_put(HAP_REG_PLAY, 0x00u);
++		(void)sh_put(HAP_REG_EN_CTL1, 0x00u);
++		sh_broken = true;
++		printf("SWEET HAPTIC: tap failed to start\n");
++		return;
++	}
++	for (uint32_t elapsed = 0; elapsed < ms; elapsed += 4) {
++		delay((ms - elapsed < 4 ? ms - elapsed : 4) * 1000);
++		if (!sh_status(&status)) {
++			break;
++		}
++	}
++	(void)sh_put(HAP_REG_PLAY, 0x00u);
++	(void)sh_put(HAP_REG_EN_CTL1, 0x00u);
++}
++
++static void
++sh_thread(__unused void *parameter, __unused wait_result_t wr)
++{
++	uint8_t type = 0, sub = 0;
++
++	if (sweet_spmi_init() != 0 ||
++	    sweet_spmi_read(HAP_SID, HAP_ADDR(HAP_REG_IDENTITY_TYPE), &type) != 0 ||
++	    sweet_spmi_read(HAP_SID, HAP_ADDR(HAP_REG_IDENTITY_SUB), &sub) != 0 ||
++	    type != 0x15u || sub != 0x09u) {
++		printf("SWEET HAPTIC: PMI8998 haptics peripheral not found (type %#x sub %#x)\n", type, sub);
++		thread_terminate(current_thread());
++		return;
++	}
++	sh_ready = sh_config();
++	if (!sh_ready) {
++		printf("SWEET HAPTIC: config failed, staying off\n");
++	}
++	thread_terminate(current_thread());
++}
++
++static int
++sh_tap_sysctl SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	int v = 0, error = sysctl_handle_int(oidp, &v, 0, req);
++
++	if (error || !req->newptr) {
++		return error;
++	}
++	if (v < 0 || v > 80) {
++		return EINVAL;
++	}
++	sh_tap((uint32_t)v);
++	return 0;
++}
++SYSCTL_PROC(_kern, OID_AUTO, sweet_haptic_tap, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    0, 0, sh_tap_sysctl, "I", "Poco F1: write 1-80 to fire one bounded haptic tap (ms, 1152/haptic)");
++SYSCTL_INT(_kern, OID_AUTO, sweet_haptic_ready, CTLFLAG_RD | CTLFLAG_LOCKED, (int *)&sh_ready, 0,
++    "Poco F1: whether PMI8998 haptics identified and configured");
++SYSCTL_UINT(_kern, OID_AUTO, sweet_haptic_vmax_mv, CTLFLAG_RW | CTLFLAG_LOCKED, &sh_vmax_mv, 0,
++    "Poco F1: LRA drive voltage for the next sweet_haptic_tap config (116-2812, uncalibrated default)");
++SYSCTL_UINT(_kern, OID_AUTO, sweet_haptic_period_us, CTLFLAG_RW | CTLFLAG_LOCKED, &sh_period_us, 0,
++    "Poco F1: LRA waveform period for the next sweet_haptic_tap config (uncalibrated default)");
++
++void
++sweet_haptic_init(void)
++{
++	thread_t thread;
++	uint32_t off = 0;
++
++	if (!sweet_board_beryllium()) {
++		return;
++	}
++	if (PE_parse_boot_argn("sweethaptic_off", &off, sizeof(off)) && off == 1) {
++		printf("SWEET HAPTIC: disabled by boot-arg\n");
++		return;
++	}
++	if (kernel_thread_start(sh_thread, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
++}
+
+diff --git a/bsd/dev/sweet_spmi.c b/bsd/dev/sweet_spmi.c
+--- a/bsd/dev/sweet_spmi.c
++++ b/bsd/dev/sweet_spmi.c
+@@ -157,8 +157,8 @@
+ 		allowed = (sid == 2 && (peripheral == 0x10 || peripheral == 0x13 ||
+ 		    peripheral == 0x16 || peripheral == 0x40 || peripheral == 0x41 ||
+ 		    peripheral == 0x45)) ||
+-		    (sid == 3 && (peripheral == 0xd8 || peripheral == 0xd9)) ||
+-		    (sid == 0 && (peripheral == 0x08 || peripheral == 0x60 || peripheral == 0x61));  /* 0x60/0x61: PM8998 RTC, alarm (sweet_rtc_*) */
++		    (sid == 3 && (peripheral == 0xd8 || peripheral == 0xd9 || peripheral == 0xc0)) ||
++		    (sid == 0 && (peripheral == 0x08 || peripheral == 0x60 || peripheral == 0x61));  /* 0x60/0x61: PM8998 RTC, alarm (sweet_rtc_*); 0xc0: PMI8998 haptics (sweet_haptic.c) */
+ 	} else {
+ 		allowed = sid == 0 && (peripheral == 0x10 || peripheral == 0x11 ||
+ 		    peripheral == 0x12 || peripheral == 0x13 || peripheral == 0x48);
+@@ -262,6 +262,29 @@
+ 	case 0xd957u:
+ 	case 0xd967u:
+ 		return true;
++	/*
++	 * PMI8998 haptics (sweet_haptic.c, peripheral 0xc0): the LRA "short
++	 * buffer" config + bounded tap sequence ported from hakios-beryllium,
++	 * single-byte register writes only (SEC_ACCESS unlock before >0xd0).
++	 */
++	case 0xc046u: /* EN_CTL1 */
++	case 0xc048u: /* EN_CTL2 */
++	case 0xc04cu: /* CFG1 */
++	case 0xc04du: /* CFG2 */
++	case 0xc04eu: /* SEL */
++	case 0xc04fu: /* LRA_AUTO_RES */
++	case 0xc051u: /* VMAX_CFG */
++	case 0xc052u: /* ILIM_CFG */
++	case 0xc053u: /* SC_DEB */
++	case 0xc054u: /* RATE_CFG1 */
++	case 0xc055u: /* RATE_CFG2 */
++	case 0xc05cu: /* BRAKE */
++	case 0xc05eu: /* REPEAT */
++	case 0xc060u: /* SAMPLE */
++	case 0xc070u: /* PLAY */
++	case 0xc0d0u: /* SEC_ACCESS */
++	case 0xc0e3u: /* TEST2 */
++		return len == 1;
+ 	default:
+ 		return false;
+ 	}
+
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -75,6 +75,7 @@
+ extern void sweet_usb_probe(void);
+ extern void sweet_cpufreq_max(void);
+ extern void sweet_charger_start(void);
++extern void sweet_haptic_init(void);
+ extern void sweet_a630_probe(void);
+ 
+ #define REG_CAP         0x00
+@@ -1154,6 +1155,7 @@
+ 	sweet_keys_init();
+ 	sweet_reboot_init();	/* beryllium: PS_HOLD reset + reboot reason, SWEET REBOOT: */
+ 	sweet_touch_init();
++	sweet_haptic_init();	/* beryllium: PMI8998 LRA, kern.sweet_haptic_tap, off via sweethaptic_off=1 */
+ 	sweet_usb_probe();
+ 	sweet_a630_probe();	/* sweetgpu=N, beryllium only, off by default */
+ 	beryllium_wlan_init();      /* boot-arg sweetwlan=N, off by default */
+
+diff --git a/bsd/conf/files b/bsd/conf/files
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -109,6 +109,7 @@
+ bsd/dev/sweet_touch.c			standard
+ bsd/dev/sweet_rpmh.c			standard
+ bsd/dev/sweet_spmi.c			standard
++bsd/dev/sweet_haptic.c			standard
+ bsd/dev/sweet_reboot.c			standard
+ bsd/dev/sweet_usb.c			standard
+ bsd/dev/sweet_cpufreq.c			standard

@@ -1,0 +1,45 @@
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp	2026-12-24 00:00:00.000000000 +0100
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp	2026-12-24 00:00:01.000000000 +0100
+@@ -944,6 +944,20 @@
+  */
+ extern "C" int sweet_fb_shot_copy(uint8_t *dst, size_t cap, uint32_t scale, uint32_t *ow, uint32_t *oh);
+
++/*
++ * kern.sweet_fb_off: whether RequestPowerChange(0) is the display's current state -- the one thing a
++ * userspace brightness poller (sweetbright) cannot see any other way, since BKSDisplayBrightnessGetCurrent
++ * keeps reporting the normal slider value even while locked, and the SpringBoard Darwin-notify state some
++ * userspace tools expect ("hasBlankedScreen") is a momentary event here, not a held level. This is the
++ * actual fPowerOff the real off path (blSet(false), a true SPMI zero) sets, so a reader can simply skip
++ * writing kern.sweet_backlight while this is 1 instead of fighting that path every 200ms.
++ */
++extern "C" int sweet_fb_power_off(void);
++
++int
++sweet_fb_power_off(void)
++{
++	AppleCLCD *fb = __atomic_load_n(&sweet_fb_shot_fb, __ATOMIC_ACQUIRE);
++
++	return fb != NULL && fb->fPowerOff ? 1 : 0;
++}
++
+ int
+ sweet_fb_shot_copy(uint8_t *dst, size_t cap, uint32_t scale, uint32_t *ow, uint32_t *oh)
+ {
+--- a/bsd/dev/sweet_fb.c	2026-12-24 00:00:00.000000000 +0100
++++ b/bsd/dev/sweet_fb.c	2026-12-24 00:00:01.000000000 +0100
+@@ -138,3 +138,16 @@
+ SYSCTL_PROC(_kern, OID_AUTO, sweet_backlight, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+     0, 0, sweet_backlight_sysctl, "I", "Poco F1 backlight, raw WLED 1..4095 (1038)");
+
++/* 1152: kern.sweet_fb_off: 1 while RequestPowerChange(0) is the display's real state (SweetFramebuffer.cpp
++ * fPowerOff), so a userspace brightness poller can skip writing kern.sweet_backlight instead of fighting
++ * the real off path every poll -- BKSDisplayBrightnessGetCurrent and SpringBoard's own Darwin-notify state
++ * don't track this. */
++extern int sweet_fb_power_off(void);
++static int sweet_fb_off_sysctl SYSCTL_HANDLER_ARGS
++{
++	int v = sweet_fb_power_off();
++	return sysctl_handle_int(oidp, &v, 0, req);
++}
++SYSCTL_PROC(_kern, OID_AUTO, sweet_fb_off, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
++    0, 0, sweet_fb_off_sysctl, "I", "Poco F1: 1 while the display is really powered off (1152)");

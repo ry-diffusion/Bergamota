@@ -1,0 +1,76 @@
+--- a/osfmk/arm64/sleh.c	2026-12-21 08:12:49.735474900 +0100
++++ b/osfmk/arm64/sleh.c	2026-12-21 08:12:50.000311900 +0100
+@@ -179,6 +179,9 @@
+ /* bsd: process name for the PAC emulation log */
+ extern char *proc_name_address(void *p);
+ 
++/* 1147: user-mode traps emulated (shown in kern.sweet_fb): how much CPU the missing ARMv8.3 instructions cost */
++uint64_t sweet_emu_fjcvt_traps, sweet_emu_pac_traps;
++
+ static void handle_user_breakpoint(arm_saved_state_t *, uint64_t) __dead2;
+ 
+ typedef void (*abort_inspector_t)(uint32_t, fault_status_t *, vm_prot_t *);
+@@ -1402,6 +1405,7 @@
+ 	 */
+ 	if (sweet_is_fjcvtzs(instr) && PSR64_IS_USER64(get_saved_state_cpsr(state)) &&
+ 	    sweet_arm64e_enabled() && sweet_emulate_fjcvtzs(state, instr)) {
++		sweet_emu_fjcvt_traps++;
+ 		return;
+ 	}
+ 
+@@ -1411,6 +1415,7 @@
+ 	 */
+ 	if (PSR64_IS_USER64(get_saved_state_cpsr(state)) && sweet_arm64e_enabled() &&
+ 	    sweet_emulate_pac(state, instr)) {
++		sweet_emu_pac_traps++;
+ 		return;
+ 	}
+ 
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp	2026-12-21 08:12:49.806242000 +0100
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp	2026-12-21 08:13:13.883251000 +0100
+@@ -157,6 +157,7 @@
+ #include <kern/clock.h>
+ #include <sys/proc.h>
+ #include <sys/errno.h>
++extern "C" uint64_t sweet_emu_fjcvt_traps, sweet_emu_pac_traps;  /* 1147: osfmk/arm64/sleh.c */
+ 
+ enum {
+ 	kSweetFBGetLayerDefaultSurface  = 3,
+@@ -178,7 +179,7 @@
+ #define SWEET_FB_VSYNC_US               16667
+ #define SWEET_FB_DOT_PITCH              458     /* ppi, as the iPhone X panel */
+ #define SWEET_FB_BL_STEPS               12      /* vsyncs of backlight ramp */
+-#define SWEET_FB_STATS_MAX              1024    /* kern.sweet_fb line (bsd/dev/sweet_fb.c) */
++#define SWEET_FB_STATS_MAX              1536    /* kern.sweet_fb line (bsd/dev/sweet_fb.c) */
+ #define SWEET_FB_HUD_ROWS               6       /* patch 0213: text rows of the performance HUD */
+ #define SWEET_FB_HUD_COLS               26      /* and columns (8x16 glyph cells) */
+ #define SWEET_FB_HUD_PERIOD_US          500000  /* text refresh: twice a second */
+@@ -1402,7 +1403,7 @@
+ 	    "swapsync=%d swap_waits=%llu swap_wait_us=%u.%02u swap_wait_timeouts=%llu replace_waits=%llu replace_timeouts=%llu "
+ 	    "gpu_holds=%llu gpu_hold_timeouts=%llu empty_swaps=%llu empty_kept=%llu "
+ 	    "scancopy=%d scan_copies=%llu scan_copy_us=%u.%02u scan_copy_us_max=%llu scan_gpu=%d scan_gpu_copies=%llu scan_gpu_fallbacks=%llu "
+-	    "scan_gpu_submit_fails=%llu scan_gpu_late=%llu scan_gpu_wait_us_max=%llu queued=%llu held_reuse=%llu next_dropped=%llu order_back=%llu\n",
++	    "scan_gpu_submit_fails=%llu scan_gpu_late=%llu scan_gpu_wait_us_max=%llu queued=%llu held_reuse=%llu next_dropped=%llu order_back=%llu fjcvt_traps=%llu pac_traps=%llu\n",
+ 	    mode, hz, fFlushTicks, fHw ? 1 : 0, fFlip ? 1 : 0, smmu, fZcCleanMode == 0 ? "never" : (fZcCleanMode == 1 ? "always" : (fZcCleanMode == 2 ? "auto" : "tracked")),
+ 	    sweet_abs_us(now) / 1000000, winUS / 1000,
+ 	    swaps, SW_F2(PER_S(dSwaps)), coalesced, SW_F2(PER_S(dCoal)),
+@@ -1414,7 +1415,7 @@
+ 	    c.gpuHolds, c.gpuHoldTimeouts, c.emptySwaps, c.emptyKept,
+ 	    fScanCopy && !fScanFailed ? 1 : 0, c.scanCopies, SW_F2(scAvg), sweet_abs_us(c.scanCopyMaxAbs),
+ 	    fScanGpu && !fScanGpuOff ? (fScanGpuRest ? 2 : 1) : 0, c.scanGpuCopies, c.scanGpuFallbacks,
+-	    c.scanGpuSubmitFails, c.scanGpuLate, sweet_abs_us(c.scanGpuWaitMaxAbs), c.queued, c.heldReuse, c.nextDropped, c.orderBack);
++	    c.scanGpuSubmitFails, c.scanGpuLate, sweet_abs_us(c.scanGpuWaitMaxAbs), c.queued, c.heldReuse, c.nextDropped, c.orderBack, sweet_emu_fjcvt_traps, sweet_emu_pac_traps);
+ 	#undef PER_S
+ 	sweet_fb_stats_publish(line);
+ 	if (fStLogSecs != 0 && (fStLogT == 0 || sweet_abs_us(now - fStLogT) >= (uint64_t)fStLogSecs * 1000000)) {
+--- a/bsd/dev/sweet_fb.c	2026-12-21 08:13:13.770965200 +0100
++++ b/bsd/dev/sweet_fb.c	2026-12-21 08:13:13.828275400 +0100
+@@ -19,7 +19,7 @@
+ #include <kern/kalloc.h>
+ #include <string.h>
+ 
+-#define SWEET_FB_TEXT_MAX 1024
++#define SWEET_FB_TEXT_MAX 1536
+ 
+ static char sweet_fb_text[2][SWEET_FB_TEXT_MAX];
+ static volatile unsigned sweet_fb_cur;
